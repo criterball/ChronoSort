@@ -7,7 +7,7 @@
 //! Keys: arrows / Home / End (Shift extends) · Enter open · Backspace or Alt+↑ up · Alt+← / Alt+→ back /
 //! forward · Ctrl+A all · F2 rename · Del Recycle Bin · Shift+Del delete permanently · F8 or Ctrl+Shift+N new
 //! folder · Ctrl+C / Ctrl+X / Ctrl+V copy, cut, paste · F5 refresh · Ctrl+D favourite · Ctrl+P print ·
-//! S slideshow · Ctrl+Z undo · 1–5 stars (0 removes them; written into the photo) · Q tag · P compare 2–4
+//! S slideshow · Ctrl+Z undo · 1–5 stars (0 removes them; written into the photo; Ctrl+1–4 open the tools) · Q tag · P compare 2–4
 //! side by side.
 
 use crate::browse::{self, Entry, Kind};
@@ -124,6 +124,32 @@ enum Act {
     Rate(u8),
     Tag,
     Compare,
+    /// A tool for this folder (right-click a folder).
+    Tool(FolderTool, PathBuf),
+}
+
+#[derive(Clone, Copy)]
+enum FolderTool {
+    Sort,
+    Dups,
+    Faces,
+    Place,
+    Thumbs,
+}
+
+/// "Sort into year folders…", "Find duplicates…" … for a folder (folder menus).
+fn folder_tools(ui: &mut egui::Ui, path: &Path, acts: &mut Vec<Act>) {
+    for (t, icon, label) in [
+        (FolderTool::Sort, icons::CALENDAR, "Sort into year folders…"),
+        (FolderTool::Dups, icons::DUPLICATES, "Find duplicates…"),
+        (FolderTool::Faces, icons::FACE, "Find the faces…"),
+        (FolderTool::Place, icons::PIN, "Add a place…"),
+        (FolderTool::Thumbs, icons::THUMBS, "Make thumbnails now…"),
+    ] {
+        if ui.button(format!("{icon}  {label}")).clicked() {
+            acts.push(Act::Tool(t, path.to_path_buf()));
+        }
+    }
 }
 
 /// Work a dialog asks for, done after it is drawn (it needs the whole app).
@@ -266,107 +292,64 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        // The right-hand buttons first, so the folder path gets what is left (and is shortened to fit).
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if ui
-                .add_enabled(!self.back.is_empty(), egui::Button::new(format!("{}  Back", icons::BACK)))
-                .on_hover_text("Alt+←")
-                .clicked()
-            {
-                self.go_back();
-            }
-            if ui
-                .add_enabled(!self.forward.is_empty(), egui::Button::new(icons::FORWARD))
-                .on_hover_text("Forward (Alt+→)")
-                .clicked()
-            {
-                self.go_forward();
-            }
-            if ui
-                .add_enabled(self.parent().is_some(), egui::Button::new(format!("{}  Up", icons::UP)))
-                .on_hover_text("Backspace")
-                .clicked()
-                && let Some(p) = self.parent()
-            {
-                acts.push(Act::Navigate(p));
-            }
-            if ui
-                .add_enabled(self.listing.is_some(), egui::Button::new(icons::REFRESH))
-                .on_hover_text("Refresh (F5)")
-                .clicked()
-            {
-                acts.push(Act::Refresh);
-            }
-            if let Some(l) = &self.listing {
-                let fav = self.prefs.favs.contains(&l.path);
-                let star = if fav { icons::STAR_FILLED } else { icons::STAR };
-                if ui
-                    .button(star)
-                    .on_hover_text(if fav { "Remove from favourites (Ctrl+D)" } else { "Add to favourites (Ctrl+D)" })
-                    .clicked()
-                {
-                    acts.push(Act::Fav(l.path.clone()));
-                }
-            }
-            let path = self
-                .listing
-                .as_ref()
-                .map(|l| browse::shown(&l.path))
-                .unwrap_or_else(|| "Choose a folder on the left".into());
-            ui.label(RichText::new(path).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let exit = egui::Button::new(
-                    RichText::new(format!(" {}  Exit ", icons::EXIT)).font(bold(16.0)).color(Color32::WHITE),
-                )
-                .fill(colors::RED);
-                if ui.add(exit).on_hover_text("Close ChronoSort").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+                self.nav_buttons(ui);
                 ui.add_space(12.0);
-                // Sort.
-                let arrow = if self.prefs.desc { icons::SORT_DESC } else { icons::SORT_ASC };
-                if ui.button(arrow).on_hover_text("Reverse the order").clicked() {
-                    self.prefs.desc = !self.prefs.desc;
-                    self.sort_listing();
-                    self.save_prefs();
-                }
-                let mut by = self.prefs.sort;
-                egui::ComboBox::from_id_salt("sort-by").selected_text(sort_name(by)).width(110.0).show_ui(ui, |ui| {
-                    for s in [SortBy::Name, SortBy::Date, SortBy::Size, SortBy::Type, SortBy::Stars] {
-                        ui.selectable_value(&mut by, s, sort_name(s));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(!self.back.is_empty(), egui::Button::new(format!("{}  Back", icons::BACK)))
+                        .on_hover_text("Alt+←")
+                        .clicked()
+                    {
+                        self.go_back();
                     }
+                    if ui
+                        .add_enabled(!self.forward.is_empty(), egui::Button::new(icons::FORWARD))
+                        .on_hover_text("Forward (Alt+→)")
+                        .clicked()
+                    {
+                        self.go_forward();
+                    }
+                    if ui
+                        .add_enabled(self.parent().is_some(), egui::Button::new(format!("{}  Up", icons::UP)))
+                        .on_hover_text("Backspace")
+                        .clicked()
+                        && let Some(p) = self.parent()
+                    {
+                        acts.push(Act::Navigate(p));
+                    }
+                    if ui
+                        .add_enabled(self.listing.is_some(), egui::Button::new(icons::REFRESH))
+                        .on_hover_text("Refresh (F5)")
+                        .clicked()
+                    {
+                        acts.push(Act::Refresh);
+                    }
+                    if let Some(l) = &self.listing {
+                        let fav = self.prefs.favs.contains(&l.path);
+                        let star = if fav { icons::STAR_FILLED } else { icons::STAR };
+                        if ui
+                            .button(star)
+                            .on_hover_text(if fav {
+                                "Remove from favourites (Ctrl+D)"
+                            } else {
+                                "Add to favourites (Ctrl+D)"
+                            })
+                            .clicked()
+                        {
+                            acts.push(Act::Fav(l.path.clone()));
+                        }
+                    }
+                    let path = self
+                        .listing
+                        .as_ref()
+                        .map(|l| browse::shown(&l.path))
+                        .unwrap_or_else(|| "Choose a folder on the left".into());
+                    ui.add(egui::Label::new(RichText::new(path).strong()).truncate()).on_hover_text("The folder shown");
                 });
-                if by != self.prefs.sort {
-                    self.prefs.sort = by;
-                    self.prefs.desc = matches!(by, SortBy::Date | SortBy::Size | SortBy::Stars);
-                    self.sort_listing();
-                    self.save_prefs();
-                }
-                ui.add_space(10.0);
-                // Views.
-                let mut changed = false;
-                for (v, label, tip) in [
-                    (View::Details, icons::DETAILS, "Details"),
-                    (View::List, icons::LIST, "List"),
-                    (View::Tiles, icons::TILES, "Tiles"),
-                ] {
-                    if ui.selectable_label(self.prefs.view == v, label).on_hover_text(tip).clicked() {
-                        self.prefs.view = v;
-                        changed = true;
-                    }
-                }
-                for (s, label) in [(ThumbSize::L, "L"), (ThumbSize::M, "M"), (ThumbSize::S, "S")] {
-                    let on = self.prefs.view == View::Thumbs && self.prefs.size == s;
-                    if ui.selectable_label(on, label).on_hover_text("Thumbnail size").clicked() {
-                        self.prefs.view = View::Thumbs;
-                        self.prefs.size = s;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    self.scroll_to = self.selected;
-                    self.save_prefs();
-                }
             });
         });
     }
@@ -390,7 +373,8 @@ impl App {
             self.star_filter = f;
             let edit = egui::TextEdit::singleline(&mut self.name_filter)
                 .hint_text(format!("{}  Names containing…", icons::SEARCH))
-                .desired_width(220.0);
+                // The buttons on the right need about 860 points; the box takes what is left (110–220).
+                .desired_width((ui.available_width() - 880.0).clamp(110.0, 220.0));
             let r = ui.add(edit).on_hover_text("Show only names containing this text");
             if r.changed() {
                 changed = true;
@@ -446,6 +430,51 @@ impl App {
                     }
                 }
                 ui.label(RichText::new("Stars 1–5:").color(colors::MUTED));
+                ui.add_space(14.0);
+                // Sort.
+                let arrow = if self.prefs.desc { icons::SORT_DESC } else { icons::SORT_ASC };
+                if ui.button(arrow).on_hover_text("Reverse the order").clicked() {
+                    self.prefs.desc = !self.prefs.desc;
+                    self.sort_listing();
+                    self.save_prefs();
+                }
+                let mut by = self.prefs.sort;
+                egui::ComboBox::from_id_salt("sort-by").selected_text(sort_name(by)).width(110.0).show_ui(ui, |ui| {
+                    for s in [SortBy::Name, SortBy::Date, SortBy::Size, SortBy::Type, SortBy::Stars] {
+                        ui.selectable_value(&mut by, s, sort_name(s));
+                    }
+                });
+                if by != self.prefs.sort {
+                    self.prefs.sort = by;
+                    self.prefs.desc = matches!(by, SortBy::Date | SortBy::Size | SortBy::Stars);
+                    self.sort_listing();
+                    self.save_prefs();
+                }
+                ui.add_space(10.0);
+                // Views.
+                let mut changed = false;
+                for (v, label, tip) in [
+                    (View::Details, icons::DETAILS, "Details"),
+                    (View::List, icons::LIST, "List"),
+                    (View::Tiles, icons::TILES, "Tiles"),
+                ] {
+                    if ui.selectable_label(self.prefs.view == v, label).on_hover_text(tip).clicked() {
+                        self.prefs.view = v;
+                        changed = true;
+                    }
+                }
+                for (s, label) in [(ThumbSize::L, "L"), (ThumbSize::M, "M"), (ThumbSize::S, "S")] {
+                    let on = self.prefs.view == View::Thumbs && self.prefs.size == s;
+                    if ui.selectable_label(on, label).on_hover_text("Thumbnail size").clicked() {
+                        self.prefs.view = View::Thumbs;
+                        self.prefs.size = s;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.scroll_to = self.selected;
+                    self.save_prefs();
+                }
             });
         });
     }
@@ -586,6 +615,8 @@ impl App {
             if ui.button(format!("{}  Open in Explorer", icons::EXPLORER)).clicked() {
                 acts.push(Act::Explorer(path.to_path_buf()));
             }
+            ui.separator();
+            folder_tools(ui, path, acts);
             ui.separator();
             let fav_label = if fav.is_some() { "Remove from favourites" } else { "Add to favourites" };
             if ui.button(format!("{}  {fav_label}", icons::STAR)).clicked() {
@@ -1035,6 +1066,8 @@ impl App {
             if e.kind == Kind::Folder {
                 item(ui, format!("{}  Open", icons::OPEN), "Enter", Act::Open(i));
                 item(ui, format!("{}  Open in Explorer", icons::EXPLORER), "", Act::Explorer(e.path.clone()));
+                ui.separator();
+                folder_tools(ui, &e.path, &mut more);
             } else {
                 let open = if media { "View full screen" } else { "Open" };
                 item(ui, format!("{}  {open}", icons::FULLSCREEN), "Enter", Act::Open(i));
@@ -1173,6 +1206,8 @@ impl App {
             );
             if let Some(l) = &self.listing {
                 item(ui, format!("{}  Open in Explorer", icons::EXPLORER), "", Act::Explorer(l.path.clone()));
+                ui.separator();
+                folder_tools(ui, &l.path, acts);
             }
         });
     }
@@ -1282,10 +1317,10 @@ impl App {
         if p(Key::S).is_some_and(|m| m.is_none()) {
             acts.push(Act::Slideshow(self.selected.unwrap_or(0)));
         }
-        // Stars: 0–5 (also with Ctrl, like in the viewer).
+        // Stars: 0–5 (Ctrl+0 and Ctrl+5 too, like in the viewer; Ctrl+1–4 open the tools, as in the Tauri app).
         for (k, n) in [(Key::Num0, 0u8), (Key::Num1, 1), (Key::Num2, 2), (Key::Num3, 3), (Key::Num4, 4), (Key::Num5, 5)]
         {
-            if p(k).is_some_and(|m| !m.alt && !m.shift) {
+            if p(k).is_some_and(|m| !m.alt && !m.shift && (!m.command || n == 0 || n == 5)) {
                 acts.push(Act::Rate(n));
             }
         }
@@ -1302,6 +1337,7 @@ impl App {
     fn act(&mut self, a: Act, ctx: &egui::Context) {
         let say = |app: &mut App, m: String| app.note = Some((m, Instant::now()));
         match a {
+            Act::Tool(t, p) => self.folder_tool(t, p, ctx),
             Act::Open(i) => self.open_entry(i),
             Act::Navigate(p) => self.nav = Some(p),
             Act::Explorer(p) => {
@@ -1502,6 +1538,47 @@ impl App {
     }
 
     /// Q: tag the picked files, or untag them when all of them are tagged already.
+    /// Open a tool with this folder filled in (right-click a folder).
+    fn folder_tool(&mut self, t: FolderTool, p: PathBuf, ctx: &egui::Context) {
+        use crate::shell::Screen;
+        let busy = |b: bool, what: &str, me: &mut Self| {
+            if b {
+                me.note = Some((format!("{what} is still busy; please wait until it has finished."), Instant::now()));
+            }
+            b
+        };
+        match t {
+            FolderTool::Sort => {
+                if !busy(self.sortflow.busy(), "Sorting", self) {
+                    self.sortflow.start_with(&p);
+                    self.go(Screen::Sort);
+                }
+            }
+            FolderTool::Dups => {
+                if !busy(self.dups.busy(), "Find duplicates", self) {
+                    self.dups.start_with(p);
+                    self.go(Screen::Dups);
+                }
+            }
+            FolderTool::Faces => {
+                if !busy(self.people.busy(), "People", self) {
+                    self.people.find_in(p);
+                    self.go(Screen::People);
+                }
+            }
+            FolderTool::Place => {
+                if !busy(self.placescr.busy(), "Add a place", self) {
+                    self.placescr.start_with(p, ctx);
+                    self.go(Screen::Places);
+                }
+            }
+            FolderTool::Thumbs => {
+                self.settings_scr.start_with(p);
+                self.go(Screen::Settings);
+            }
+        }
+    }
+
     fn toggle_tag(&mut self) {
         let files: Vec<PathBuf> =
             self.picked_entries().into_iter().filter(|e| e.kind != Kind::Folder).map(|e| e.path).collect();

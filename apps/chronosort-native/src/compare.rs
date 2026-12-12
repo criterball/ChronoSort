@@ -34,6 +34,10 @@ pub struct Compare {
     active: usize,
     /// Pane rectangles of the last frame (keys act on the active one).
     panes: Vec<Rect>,
+    /// Opened from Duplicates: the set (group id, index of each shown picture in the set). Each pane then has
+    /// "Keep this one", and `picked` is the pane chosen.
+    pub keep_for: Option<(String, Vec<usize>)>,
+    pub picked: Option<usize>,
 }
 
 /// Where the picture sits in its pane for view `v` (picture aspect `nat`).
@@ -85,7 +89,23 @@ impl Compare {
     pub fn new(items: Vec<Entry>) -> Self {
         let header = items.iter().map(|e| crate::loader::image_size(&e.path)).collect();
         let n = items.len();
-        Self { items, header, views: vec![FIT; n], together: true, active: 0, panes: vec![Rect::NOTHING; n] }
+        Self {
+            items,
+            header,
+            views: vec![FIT; n],
+            together: true,
+            active: 0,
+            panes: vec![Rect::NOTHING; n],
+            keep_for: None,
+            picked: None,
+        }
+    }
+
+    /// Compare the versions of a near-duplicate set; "Keep this one" picks the copy to keep.
+    pub fn for_keeping(items: Vec<Entry>, group: String, index: Vec<usize>) -> Self {
+        let mut c = Self::new(items);
+        c.keep_for = Some((group, index));
+        c
     }
 
     pub fn paths(&self) -> Vec<PathBuf> {
@@ -144,6 +164,7 @@ impl Compare {
         ui.painter().rect_filled(screen, 0.0, colors::BG);
         let n = self.items.len();
         let mut close = false;
+        let mut keep_pick: Option<usize> = None;
         let mut fit_all = false;
         let mut actual: Option<usize> = None;
         let mut zoom_by: Option<f32> = None;
@@ -345,6 +366,15 @@ impl Compare {
                     if ui.small_button(icons::EXPLORER).on_hover_text("Show in Explorer").clicked() {
                         let _ = cs_platform::show_file_in_file_manager(&e.path);
                     }
+                    if self.keep_for.is_some() {
+                        let b = egui::Button::new(
+                            RichText::new(format!("{}  Keep this one", icons::CHECK)).color(Color32::WHITE),
+                        )
+                        .fill(colors::GREEN.gamma_multiply(0.8));
+                        if ui.add(b).on_hover_text("Keep this version; the others become the extra copies").clicked() {
+                            keep_pick = Some(i);
+                        }
+                    }
                 });
             });
             let mut info: Vec<String> = Vec::new();
@@ -386,6 +416,10 @@ impl Compare {
                 let v = zoom_at(self.views[a], z, pane.center(), nat, pane);
                 self.set_view(a, v);
             }
+        }
+        if keep_pick.is_some() {
+            self.picked = keep_pick;
+            return false;
         }
         !close
     }

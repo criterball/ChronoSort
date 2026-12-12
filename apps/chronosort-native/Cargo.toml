@@ -26,6 +26,10 @@ cs-platform = { path = "../../crates/cs-platform" }
 cs-scan = { path = "../../crates/cs-scan" }
 cs-adjust = { path = "../../crates/cs-adjust" }
 cs-app = { path = "../../crates/cs-app" }
+cs-ai = { path = "../../crates/cs-ai" }
+cs-exec = { path = "../../crates/cs-exec" }
+cs-plan = { path = "../../crates/cs-plan" }
+cs-vision = { path = "../../crates/cs-vision" }
 cs-meta = { path = "../../crates/cs-meta" }
 cs-model = { path = "../../crates/cs-model" }
 cs-thumb = { path = "../../crates/cs-thumb" }

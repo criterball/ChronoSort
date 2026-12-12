@@ -5,6 +5,8 @@
 //! beside the program. Start with a folder: `ChronoSortNative.exe D:\Photos`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod aistate;
+mod ask;
 mod batchdlg;
 mod browse;
 mod browser;
@@ -12,20 +14,31 @@ mod compare;
 mod createdlg;
 mod data;
 mod drive;
+mod dups;
 mod editor;
+mod help;
 mod histo;
+mod home;
 mod icons;
 mod infopanel;
 mod loader;
 mod marks;
+mod migrate;
+mod people;
+mod placescr;
 mod player;
 mod printdlg;
 mod raster;
 mod settings;
+mod settingscr;
 mod sheet;
+mod shell;
 mod slideshow;
+mod sortflow;
+mod usb;
 mod viewer;
 mod walldlg;
+mod worldmap;
 
 use browse::{Kind, Listing};
 use egui::{Color32, FontId, Key, Rect, Vec2, vec2};
@@ -83,6 +96,8 @@ pub mod colors {
     pub const GOLD: Color32 = Color32::from_rgb(0xff, 0xc8, 0x3d);
     /// The tag mark.
     pub const TAG: Color32 = Color32::from_rgb(0x8a, 0xb4, 0xff);
+    /// Work in progress (header chip).
+    pub const AMBER: Color32 = Color32::from_rgb(0xf5, 0xa6, 0x23);
 }
 
 struct App {
@@ -139,6 +154,25 @@ struct App {
     refilter_pending: bool,
     /// Histograms of viewer previews (Ctrl+H), and whether the box is shown.
     hists: HashMap<PathBuf, Box<histo::Histo>>,
+    /// The screen shown (the File browser is the start screen).
+    pub screen: shell::Screen,
+    pub ai: aistate::AiState,
+    pub home_prefs: home::HomePrefs,
+    /// "Not now" on the Home AI offer (this session).
+    pub home_later: bool,
+    /// The "Exit anyway?" question is open / the user said yes.
+    exit_ask: bool,
+    exit_ok: bool,
+    pub sortflow: sortflow::SortFlow,
+    pub dups: dups::Dups,
+    pub people: people::People,
+    pub placescr: placescr::PlacesScr,
+    pub ask: ask::Ask,
+    pub usb: usb::Usb,
+    pub migrate: migrate::Migrate,
+    pub settings_scr: settingscr::SettingsScr,
+    /// Text size and cache limit (`settingspp.json`).
+    pub app_prefs: settingscr::AppPrefs,
 }
 
 impl App {
@@ -220,7 +254,28 @@ impl App {
             name_filter: String::new(),
             refilter_pending: false,
             hists: HashMap::new(),
+            screen: shell::Screen::Browse,
+            ai: aistate::AiState::new(),
+            home_prefs: settings::load(&data.root, "home"),
+            home_later: false,
+            exit_ask: false,
+            exit_ok: false,
+            sortflow: Default::default(),
+            dups: Default::default(),
+            people: Default::default(),
+            placescr: Default::default(),
+            ask: Default::default(),
+            usb: Default::default(),
+            migrate: Default::default(),
+            settings_scr: Default::default(),
+            app_prefs: settings::load(&data.root, "app"),
         };
+        cc.egui_ctx.set_zoom_factor(app.app_prefs.zoom.clamp(0.8, 1.5));
+        settingscr::trim_later(app.loader_cache(), app.app_prefs.cache_limit_mb);
+        // The AI check for the Home offer, and files of an older ChronoSort to move, quietly in the background.
+        app.ai.refresh(&app.data_root, &cc.egui_ctx);
+        app.migrate.prefs = settings::load(&app.data_root, "migrate");
+        app.migrate.look(&cc.egui_ctx);
         // The folder named on the command line, else the one open last time (not in test mode).
         let last =
             app.prefs.last_folder.clone().filter(|p| p.is_dir() && std::env::var_os("CHRONOSORT_DRIVE").is_none());
@@ -306,6 +361,16 @@ impl App {
     fn write_state(&self) {
         let Some(d) = &self.driver else { return };
         let mut lines: Vec<String> = Vec::new();
+        lines.push(format!("screen={:?}", self.screen));
+        lines.push(format!("exit_ask={}", self.exit_ask));
+        lines.push(format!(
+            "ai.loaded={} ai.missing={} ai.busy={:?} ai.note={:?}",
+            self.ai.overview.is_some(),
+            self.ai.overview.as_ref().map_or(0, |o| o.missing_recommended().len()),
+            self.ai.busy.as_ref().map(|b| &b.0),
+            self.ai.note
+        ));
+        lines.extend(self.screen_state());
         if let Some(l) = &self.listing {
             lines.push(format!("folder={}", browse::shown(&l.path)));
             lines.push(format!("entries={}", l.entries.len()));
@@ -454,6 +519,14 @@ impl eframe::App for App {
             self.write_state();
         }
         self.take_finished(&ctx);
+        self.ai.poll(&self.data_root, &ctx);
+        if self.migrate.poll(&ctx) {
+            // Models and people may live here now.
+            self.ai.refresh(&self.data_root, &ctx);
+            self.people.shown(&self.data_root, &ctx);
+        }
+        self.guard_close(&ctx);
+        self.exit_question(&ctx);
         if self.marks.poll() {
             self.refilter_pending = true;
         }
@@ -488,6 +561,11 @@ impl eframe::App for App {
         if let Some(mut c) = self.compare.take() {
             if c.show(ui, self) {
                 self.compare = Some(c);
+            } else if let (Some(k), Some((group, index))) = (c.picked, c.keep_for) {
+                // "Keep this one" in a near-duplicate set.
+                if let Some(&i) = index.get(k) {
+                    self.dups.keep_copy(&group, i);
+                }
             }
             return;
         }
@@ -500,6 +578,11 @@ impl eframe::App for App {
                 self.selected = Some(v.index);
                 self.scroll_to = Some(v.index);
             }
+            return;
+        }
+        self.global_keys(&ctx);
+        if self.screen != shell::Screen::Browse {
+            self.screen_ui(ui, &ctx);
             return;
         }
         if self.dialog.is_none()
@@ -607,6 +690,9 @@ fn main() -> eframe::Result {
         );
     }
     let data = data::data_dirs();
+    if let Ok(d) = &data {
+        install_crash_log(d.root.join("logs"));
+    }
     match data {
         Ok(d) => eframe::run_native("ChronoSort", options, Box::new(move |cc| Ok(Box::new(App::new(cc, d, start))))),
         Err(msg) => eframe::run_native(
@@ -618,6 +704,29 @@ fn main() -> eframe::Result {
             }),
         ),
     }
+}
+
+/// Write panics to `ChronoSortData\logs\crash.log` (the window app has no console), so a problem can be found
+/// later. Nothing leaves the PC.
+fn install_crash_log(dir: PathBuf) {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("crash.log")) {
+            use std::io::Write;
+            let _ = writeln!(
+                f,
+                "[{}] ChronoSortNative {} panicked in thread '{}': {info}
+{}
+",
+                cs_app::now_unix(),
+                env!("CARGO_PKG_VERSION"),
+                std::thread::current().name().unwrap_or("?"),
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
+        default(info);
+    }));
 }
 
 /// Shown instead of the app when the ChronoSort folder cannot be written.

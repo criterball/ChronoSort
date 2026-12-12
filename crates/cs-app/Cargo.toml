@@ -7,7 +7,13 @@ description = "ChronoSort's application logic without a user interface (edit ses
 
 [dependencies]
 cs-adjust = { path = "../cs-adjust" }
+cs-ai = { path = "../cs-ai" }
 cs-core = { path = "../cs-core" }
+cs-db = { path = "../cs-db" }
+cs-faces = { path = "../cs-faces" }
+cs-plan = { path = "../cs-plan" }
+cs-vision = { path = "../cs-vision" }
+blake3 = "1.8.7"
 cs-exec = { path = "../cs-exec" }
 cs-geo = { path = "../cs-geo" }
 cs-image = { path = "../cs-image" }

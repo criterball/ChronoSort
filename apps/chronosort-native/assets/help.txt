@@ -1,0 +1,126 @@
+## start | Getting started
+ChronoSort opens in the **File browser**: your drives and folders on the left, the files on the right. Look through your photos there, tidy up, and right-click a folder to sort it. The **Tools** button at the top has the big jobs:
+
+- **Sort photos into year folders** copies your photos and videos into folders named after the year they were taken, such as `2005` and `2006`.
+- **Find duplicates** finds files that are exactly the same and helps you tidy up the extra copies.
+- **People** finds the faces in your photos so you can name the people in them.
+
+You can go back to the browser at any time with the **Browse** button at the top, or the Esc key. The red **Exit** button closes ChronoSort.
+
+## browse | Browsing, viewing and editing
+Videos (MP4 and MOV from phones and cameras, including iPhone HEVC) get a thumbnail from ChronoSort's own built-in video reader, so no extra download is needed. Other kinds of video show a thumbnail only when the optional FFmpeg pack is installed.
+
+The browser shows **all** files, so nothing gets missed. Use *Show* at the top to see only photos with a number of stars, tagged files, or names containing some text. The buttons **S**, **M** and **L** change the thumbnail size; Tiles, List and Details show more about each file.
+
+**Right-click a folder** to sort it into years, find duplicates, people, or add a place. Right-click files for copy, move, rename and delete. Everything can be undone with Ctrl+Z, except *Delete permanently*.
+
+**Recycle Bin:** ChronoSort checks every drive first. If the Recycle Bin is switched off for that drive, or it is a USB stick, memory card or network drive (which have none), only *Delete permanently* is offered, with a clear warning, because a “Recycle Bin” delete would really be permanent there.
+
+**Full-screen viewer:** double-click a photo. Move the mouse to an edge of the screen: *left* = edit (rotate, flip, crop, resize, straighten, canvas, print size, colour and light, retouch, save), *right* = information (EXIF, with an Edit button), *top* = all photos of the folder, *bottom* = previous/next and zoom. Esc goes back.
+
+**Stars and tags:** select photos and press **1** to **5** (or right-click → Stars) to give them stars; **0** removes them. In the full-screen viewer use **Ctrl+1** to **Ctrl+5**. The stars are saved *in the photo itself*, in the standard place that Windows Explorer, Lightroom and other programs read, so they stay with the photo when it is copied or sorted. A safety copy is made first, the file dates stay the same, and Ctrl+Z takes the stars off again. **Q** tags a file (a blue mark); tags are kept in ChronoSort's own list and do not change the file. Use the list at the top (“Any stars”) to show only photos with, say, 4 stars or more, photos without stars, or tagged files, and sort by *Stars*.
+
+**Compare side by side:** select 2 to 4 photos (Ctrl+click), then press **P** or right-click → *Compare side by side*. The photos are shown next to each other. Zoom with the mouse wheel and drag to look around: all of them zoom and move *together*, so you see the same spot in each, even when one is a smaller copy. Untick “Zoom and move together” to move one on its own. **1** = real pixels, **0** = whole pictures, **Esc** = back. Each photo shows its size in pixels, file size and date, and the one with the most pixels is marked. The same view is in *Find duplicates* for near-duplicate sets, with a “Keep this one” button.
+
+**Print** (Ctrl+P, right-click, or the viewer's left panel): choose one photo per page (as big as possible, the page turned to suit the photo), two or four per page, or an exact photo size such as 10 × 15 cm; whole photo or fill the space; and a name or date under each. Then the Windows print window opens for the printer and the number of copies. **Desktop wallpaper** (right-click a photo, or the viewer): fill, fit, stretch, centre, tile or span — Ctrl+Z in the browser puts your previous wallpaper back.
+
+**Lossless crop** (viewer → Crop → *Lossless crop to a new file*): for a JPEG that is not edited yet, ChronoSort cuts the picture without re-compressing it, so no quality is lost at all. The left and top edges may move a few pixels, because JPEG pictures are made of 8 or 16-pixel blocks. The result is a new file next to the original. **Remove photo information** (right-click photos): take out only the place (GPS position and place names), or everything (camera, dates, place, names, keywords, comments) before sharing; the picture itself does not change, a backup is kept and Ctrl+Z puts it back. The **JPEG comment** can be read and changed in the information panel's edit mode.
+
+**Thumbnails** (Settings → Thumbnails): ChronoSort keeps small copies of your photos next to the program (in `ChronoSortData\cache`), so folders open quickly and the copies travel with ChronoSort. Choose how much room they may take; the ones you have not looked at for the longest time are removed first. *Make thumbnails now* (also on a folder's right-click menu) prepares a whole folder in advance, for example overnight. Removing thumbnails never touches a photo.
+
+**Favourite folders:** right-click a folder and choose *Add to favourites* (or press **Ctrl+D** in the open folder). Favourites are listed with a star at the top of the folder list; right-click one to remove it or move it up and down. **Show only this folder in the tree** (right-click a folder) hides all the other drives and folders, which keeps a big photo collection tidy; right-click it and choose *Show all folders in the tree* to get everything back.
+
+**Create** (right-click → *Contact sheet, PDF or ZIP*): a *contact sheet* is an overview page of small pictures with their names — for printing or keeping (A4 or Letter, 2–10 per row, more sheets when needed). *Join into one picture* puts photos side by side or one below the other. *PDF* makes a document with one photo per page, easy to e-mail or print. *ZIP* packs files into one file for sending. The new file is saved next to the pictures; nothing is replaced and Ctrl+Z removes it again.
+
+**Batch convert and resize** (key **F3**, or right-click): makes copies of the selected photos (or the whole folder) in a new `Converted` folder — as JPEG, PNG, TIFF or WebP, smaller for e-mail or a screen, and optionally with the frame and watermark you last used in the viewer. Your originals are never changed, the dates are kept, and Ctrl+Z removes the copies again. **Batch rename** (key **F4**): build the new names from parts — the old name, a number, the date and time the photo was taken, the folder name, your own text — and see every new name before anything happens. Names that would clash are shown in red and nothing is renamed until they are fixed. Sidecar files (.xmp, .aae) are renamed with their photo. One Ctrl+Z puts all the old names back.
+
+**Slideshow** (key **S**, the slideshow button in the toolbar, or right-click): shows the selected photos — or the whole folder, starting at the selected one — full screen. Before it starts you choose how long each photo stays, the change effect (fade, slide, zoom or mixed), whether videos play, a caption, random order, and music from your own MP3/M4A/WAV/OGG/FLAC files. While it plays: **Space** pause, **← →** back and next, **+ −** faster and slower, **M** music on/off, **Esc** stop. Move the mouse to see the buttons. The screen does not go to sleep during the show. Your choices are remembered for next time.
+
+**Colour and light** (key **C** in the viewer): *Auto* sets brightness, contrast and colour for you, and you can change every slider afterwards. Light (exposure, contrast, highlights, shadows, whites, blacks), colour (temperature, tint, vibrance, saturation), clarity and haze, a tone curve and levels, colour balance, sharpening, noise reduction and a soft blur, and black & white, sepia or negative. Hold *Before* to compare. Double-click a slider to reset it. Nothing changes in the file until you save.
+
+**Straighten** (key **T**): turn the picture by any angle, or drag a line along the horizon or a wall and ChronoSort levels it. The corners are cropped so nothing is left blank. **Canvas size** adds a border in any colour or trims from one side. **Print size** sets how many dots per inch the picture prints at, without changing its pixels.
+
+**Retouch** (key **E**): *Red eye* — drag a box around an eye. *Heal* — paint over a spot, scratch or speck of dust and it is filled from the area around it (good for old scans). *Clone* — Alt+click the place to copy from, then paint. *Draw / text* — pen, line, arrow, box, oval and text, in any colour. Every step can be taken back with Ctrl+Z.
+
+**Frame and watermark** (key **F**): put a *border*, a *mat with a thin line*, an *instant-photo* frame (wide at the bottom), *round corners*, a *shadow* or *soft edges* around the photo, in any colour. A *watermark* can be your own text (for example “© 2026 Smith family”) or a logo picture; choose the corner, size, distance from the edge and how see-through it is. They are added last, so colour changes never tint the frame. “Use my last settings” brings back the frame and watermark you used before, so a whole set of photos can get the same look.
+
+**Saving edits:** by default a new copy is made next to the original. A JPEG that was only turned or flipped is saved without any quality loss. If you choose *Replace the original*, the original is kept in a hidden `.chronosort` folder next to it, so Ctrl+Z can bring it back. Changing information (date, title, keywords, place) keeps a safety copy the same way.
+
+## sort | Sorting into year folders
+1. **Folders**: choose where your photos are now and where the sorted copy should go. Choose *Copy* (recommended) or *Move*.
+2. **Overview**: ChronoSort reads every file (it changes nothing) and shows how many files it found, per year.
+3. **Check**: some files have no reliable date, such as scans of old prints. You confirm the year for those.
+4. **File names**: keep the original names, or choose a name with the date.
+5. **Final check**: a preview of exactly what will happen. If your photos are already in month folders, you are asked whether to keep them.
+6. **Copy**: the files are copied and checked. Afterwards you can open the folder or undo the whole run.
+
+Running it again later with the same folders only adds the new photos. Nothing is copied twice.
+
+## check | Uncertain dates
+The date a photo was taken is usually stored inside the file (EXIF). Scans, edited copies and files from messaging apps often lose it. ChronoSort then looks at other clues, like the file and folder names, and shows them as small labels. A crossed-out label is a clue it does not trust, for example a file date that only shows when the file was copied.
+
+Type a year and press Enter, or click the suggested year. For a whole folder of scans, use **Set all**. Files you leave open are simply not copied this time.
+
+**Click a picture** to see it large, with every clue next to it. There, type the year and press Enter to confirm it and go straight to the next photo; `←` and `→` go back and forward, Esc closes.
+
+**Ask the AI** (at the top of this step) lets the AI on this PC look at each open photo and suggest a year. Its guess appears as an amber “AI ≈ 1985 (1980–1990)” label; point at it to see why. If it reads a date printed in the picture, that shows as “Printed date”. The AI can be wrong, so its year is only a suggestion. It is used only if you click it or accept a folder's suggestions. **Turn the AI off** frees the graphics memory it uses; it also stops when you close ChronoSort.
+
+## names | File names
+**Keep the original names** is the default. If two files in the same year have the same name, the second one gets `_1` at the end, the next `_2`, and so on. Nothing is ever overwritten.
+
+With **My own pattern** you build a name from pieces like year, month and the original name. ChronoSort checks the pattern as you type and shows examples from your own files.
+
+## dups | Finding duplicates
+Add one or more folders and click **Find duplicates**. Normally only files that are identical byte for byte count as duplicates.
+
+**Near-duplicates** (tick the box before you start): ChronoSort also looks at every photo and finds the same photo made smaller or saved again in another quality, for example a copy that was e-mailed or exported from an old phone. These files are *not* identical, so such a set is left alone until you have compared the versions in the big preview (point at a version to see it, or press “Compare side by side” to see them next to each other at full size) and ticked “include this set”. The version with the most pixels is suggested. Cropped photos and other shots of the same moment are not matched. Before anything moves, every version is checked again and is only touched if it is still exactly the file you compared.
+
+For each set of copies, ChronoSort selects the one to keep (the original, not a "copy of", and the oldest). You can pick another one. Then choose what happens to the extras:
+
+- **Move them to a "duplicates" folder** — recommended, and it can be undone.
+- **Put them in the Recycle Bin** — you are asked to confirm first.
+- **Just save a list** — a CSV file for Excel; nothing is changed.
+
+## people | People and faces
+Choose a folder and click **Find faces**. ChronoSort looks at every photo and puts faces that look alike into groups. The first time, it needs the small “Faces” AI part (Settings → AI models).
+
+- **Name a group:** type a name and press Enter. Next time, ChronoSort suggests that name for faces that look like this person: click *Yes, that's …* to confirm.
+- **A face in the wrong group:** click it (it gets a red frame), then *Split off*.
+- **Two groups are the same person:** tick both and click *Merge into one group*.
+- **See the photo:** double-click a face to show its photo in Explorer.
+
+Faces change over the years, so a person as a child and as an adult can end up in different groups. Name both groups with the same name: ChronoSort then knows both looks.
+
+**Privacy:** everything happens on this PC. ChronoSort keeps the names, a small picture of each named face and a “fingerprint” of numbers per face, in its own folder. It never stores where your photos are, and it never changes them. *Forget* deletes a person and everything kept about them.
+
+## places | Adding a place
+**Add a place** writes where photos were taken into many photos at once, so photo apps can show them on a map or find them by town. Choose a folder, tick the photos, type a town (for example *Adelaide*) and pick it from the list. The list of about 116,000 towns is built into ChronoSort, so no internet is needed.
+
+- A **town** writes its map position and its name. A **general area** (for example *Tuscany* or *Queensland*) writes the area and country names, and **country only** writes just the country name; neither writes a made-up map position. When one of these replaces an older place, the old map position and town are removed so the photo does not name two places.
+- Photos that already have a place are not ticked, so they are not changed by accident.
+- This **changes the photo files**. Before each photo is changed, a copy is kept in `.chronosort\place-backups` inside the folder. **Undo** puts the photos back exactly as they were (unless you changed them again in the meantime).
+- Best used on your sorted copies, not on your only originals.
+
+## safety | How your photos are kept safe
+- In **Copy** mode your original files are only read, never changed.
+- Every copy is **checked**: ChronoSort calculates a fingerprint while copying, reads the copy back and compares it.
+- Copies keep their original **dates** (created and modified).
+- Existing files are **never overwritten**.
+- Every run can be **undone**. Copies you have changed since are kept.
+- In **Move** mode an original only goes to the Recycle Bin after its copy has been checked.
+- If the PC switches off in the middle, nothing is lost: the next run carries on.
+- Your photos and videos **never leave your PC**, and no online AI is used. The internet is only used when you choose to download an AI model, and then only the model is downloaded.
+
+## keys | Shortcut keys
+[[KEYS]]
+
+## ai | About the AI
+ChronoSort dates photos from the information inside the files first, without AI. Two AI helpers run entirely on your own PC:
+
+- **Faces** (People): you name a person once, and ChronoSort recognises them in other photos.
+- **Reading the photo** (Ask the AI, when checking uncertain dates): a vision model reads dates printed on old prints and looks at clues like the kind of print, clothes or cars, and suggests a year.
+
+**Settings → AI models** checks this PC's memory and graphics card and suggests the models that fit (Max, Standard, Light, or without AI). Click **Download** to get a model; it comes from the model's official publisher and is checked against its fingerprint (SHA-256) before it is used. A download can be cancelled and continues later where it stopped. No internet on the PC? Copy the files from a USB stick and choose them with “Use a file I have…”. ChronoSort never sends your photos anywhere.
+
+## about | About ChronoSort
+Free software under the GNU General Public License, version 3 or later: you may use, share and change it, and changed versions must stay free too. It comes with no warranty — keep a backup of photos that matter.

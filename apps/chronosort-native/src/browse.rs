@@ -189,13 +189,7 @@ pub fn subfolders(folder: &Path) -> Vec<(String, PathBuf)> {
 /// Thumbnail cache key: location + size + modified time. Byte for byte the Tauri app's key, so
 /// both apps share the thumbnails in `ChronoSortData\cache`.
 pub fn cache_key(p: &Path, m: &std::fs::Metadata) -> String {
-    let mut h = blake3::Hasher::new();
-    h.update(b"fthumb1\0");
-    h.update(p.as_os_str().as_encoded_bytes());
-    h.update(&m.len().to_le_bytes());
-    let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-    h.update(&t.to_le_bytes());
-    h.finalize().to_hex()[..32].to_string()
+    cs_app::thumb_key(p, m)
 }
 
 /// The real format from the first bytes (a renamed file is still recognised).

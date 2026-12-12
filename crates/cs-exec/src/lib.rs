@@ -78,7 +78,7 @@ const CHUNK_FILES: usize = 64;
 /// Files at least this large are copied one at a time (kind to hard drives).
 const LARGE_FILE: u64 = 16 << 20;
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 pub struct ExecReport {
     pub run_id: i64,
     pub copied: usize,

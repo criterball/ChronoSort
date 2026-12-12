@@ -196,6 +196,84 @@ ativedrive.ps1: Start-Driven, Drive @(...) returns a state report, Shot). No rea
 - A3 batch DONE (cs-app/batch.rs port; batchdlg.rs F3 convert / F4 rename with live preview; tested rename+undo, 50% convert).
 - A4 create DONE (cs-app/create.rs port; createdlg.rs sheet/strip/PDF/ZIP, text via raster::sheet_layer; all 4 tested).
   NOTE for driver tests: click coordinates are window-client points = screenshot y minus 31.
+## PAUSED 2026-11-28 evening (user: "save progress and stop, time for a break"). NOTHING committed.
+- Group A (A6-A14) and group B are DONE and driver-tested (details in the section below).
+- cargo fmt --all was run; the full scripts/check.sh was STOPPED before finishing (first run only failed on fmt).
+- TO DO on resume, in order:
+  1. bash scripts/check.sh (> 10 min, run in the background); fix anything it finds.
+  2. Release build: cargo build --release -p chronosort-native (and -p chronosort for the CLI), copy to dist.
+     dist/ChronoSortNative.exe is still the 09:13 build (A5) — it has none of today's screens yet.
+  3. Tell the user: in dist\ChronoSortNative.exe -> Settings -> "Files of an older ChronoSort" -> Move (5.9 GB).
+  4. Plan step 6 (remove the Tauri app) only after the user has tried the native app.
+- Test leftovers in temp/native (a7_src/a7_dst, a8_src, a10_src, check.log) can be deleted.
+
+## 2026-11-28 (afternoon): group A continued in the native app (user: "continue with group a, then group b"). NOTHING committed.
+- A6 DONE: shell.rs (Screen enum Browse/Tools/Sort/Dups/People/Places/Settings/Help, shared header, nav buttons also in
+  the browser bar, keys Esc/Ctrl+B/T/1-4/,/F1/Ctrl+Q, "Exit anyway?" while a job or download runs, also on the window ✕),
+  home.rs (tiles + "Continue where you left off" + AI offer, never-ask in settings/home.json), aistate.rs (overview on a
+  thread, one download with progress/time left/Stop, header chip). Browser: view+sort buttons moved to the 2nd row, path
+  truncates, name box shrinks. Ctrl+1-4 now open tools in the browser (plain 0-5 and Ctrl+0/5 still rate).
+  cs-app gained ai.rs (models.json / models / tools under ChronoSortData; 2 tests).
+- A7 DONE (driver-tested on a copy of temp/cs_corpus -> temp/native/a7_dst, script temp/native/a7.ps1): sortflow.rs, all 6
+  steps, Check grouped by folder (small groups side by side), large preview (←/→/Enter/Esc), group Accept / Set all,
+  remembered decisions (reviews/ in ChronoSortData; restored message tested), naming incl. own pattern check, month
+  question, final check lists, copy 21 files verified, Undo removed 21. cs-app gained sort.rs (2 tests), vision.rs,
+  people.rs (db + face models). cs-exec ExecReport now Clone.
+  NOT tested: Ask the AI (models still in AppData until group B), Move mode (would use the real Recycle Bin).
+- A8 DONE (driver-tested on temp/native/a8_src: 2 identical sets + 1 near-duplicate made with PIL): dups.rs (pick, scan
+  with progress, set list + large preview, keys ↑↓ 1-9 Space, include this set, Compare side by side with "Keep this
+  one" (compare.rs keep_for/picked), move 2 extras -> "a8_src duplicates" + Undo put both back). cs-app gained dups.rs
+  (1 test) and thumb_key (shared cache key, moved from native browse.rs; bytes identical). NOT driver-tested: Recycle
+  Bin (real bin), Save list (system Save dialog; CSV writer unit-tested).
+- A9 DONE (driver-tested on temp/native/a8_src, 28 faces / 3 astronauts): people.rs screen (find faces with progress,
+  groups with face crops from worker threads, name + Enter, "Yes, that's X" 93 % on a second search, split off, merge,
+  singles, known people with round cover, birth year 1930 kept, forget with question). Fixed a crash: "Another folder"
+  cleared the groups while they were being drawn. Native app now writes ChronoSortData\logs\crash.log on a panic.
+  cs-app/people.rs full backend (1 test). TEST SETUP: target/debug/ChronoSortData/models.json is a COPY of the AppData
+  models.json (links to the AppData model files, read only) so faces / Ask the AI can be tested before group B.
+  NOT driver-tested: rename, known-person merge, forget everyone, double-click reveal (opens Explorer).
+- A10 DONE (driver-tested on temp/native/a10_src): placescr.rs + worldmap.rs (Natural Earth outline filled once by
+  scanlines, pin / dashed ring). Tuscany ranked as region first, written to 7 photos (ExifTool: State=Tuscany,
+  Country=Italy, no GPS), Undo put all 7 back. cs-app/places.rs (2 tests, real ExifTool, Adelaide add+undo).
+- A12 DONE: settingscr.rs (text size = zoom 0.9/1/1.15/1.3 in settings/app.json; this computer; AI models with Download
+  all, per-pack download with live progress + time left + Stop, "Use a file I have…", delete/forget; thumbnails:
+  count, limit, tidy, empty, make in advance with progress/Stop; quiet trim 15 s after start). Real FFmpeg 9.1
+  download tested into target/debug/ChronoSortData (verified + unpacked); exit during it asks "Exit anyway?".
+  Header download chip shortened. NOT moved over: colour themes and font choice (one dark look, built-in font).
+  cs-app gained thumbcache.rs (3 tests) and portable.rs (1 test).
+- A13 DONE: help.rs + assets/help.txt (Tauri help text, adjusted; own key table incl. Check and Duplicates keys),
+  topics jump. Folder right-click (file list, tree, empty space) now has Sort / Duplicates / Find the faces / Add a
+  place / Make thumbnails now, which open the tool with the folder filled in.
+- A14 DONE: usb.rs (copy to a folder with progress; tested: 515 files, exiftool, portable.txt, ChronoSortData).
+- A11 Ask the AI TESTED in the native app (Qwen3-VL 8B on the GPU, linked models): estimates appear per photo, saved
+  with the review and restored; Exit while it runs now closes in 0.4 s (Vision::stop_now; the job object ends
+  llama-server) — checked that no llama-server is left.
+- GROUP A COMPLETE.
+- GROUP B DONE (feature; NOT run on the user's real AppData — that is the user's click, see below):
+  cs-app/migrate.rs (3 tests): finds %APPDATA%\org.chronosort.app, copies every file via .part with BLAKE3 while
+  reading + re-read of the copy, keeps mtimes (model links stay "unchanged"), never overwrites (identical = skipped,
+  different = kept beside as <name>.from-older-chronosort.<ext>), people.db by VACUUM INTO + same people check
+  (own people already there -> people-from-older-chronosort.db), tag lists merged, models.json links rewritten
+  (ChronoSortData's own ready packs win), .part downloads move too (they resume), old files deleted ONLY after
+  everything was checked and only with the tick; optional removal of %LOCALAPPDATA% leftovers (thumbs 25 MB +
+  EBWebView 125 MB), unticked by default. Stop + rerun continues. Native: migrate.rs card at the top of Settings and
+  an offer on Tools ("Not now" -> settings/migrate.json), progress while on other screens, exit warns.
+  Driver-tested on a COPY (CHRONOSORT_OLD_DATA, debug builds only): faces relinked from the moved files, log clash
+  kept beside, old folder removed.
+  CLI faces command now looks in ChronoSortData beside the program first.
+  Everything the native app writes is in ChronoSortData (checked: no AppData / temp use outside tests/examples).
+- TO DO for the user: run dist\ChronoSortNative.exe → Settings → "Files of an older ChronoSort" → Move (5.9 GB:
+  Qwen3-VL 8B, faces, llama.cpp, people.db, tags). Afterwards the old ChronoSort.exe (Tauri) no longer finds them.
+- Plan step 6 (remove the Tauri app) is NOT done: the user should try the native app first.
+
+## 2026-11-28: RELEASED v0.1.0 (pre-release, experimental)
+- check.sh passed; all three exes rebuilt (11:51) and copied to dist; dist/README.txt has the experimental warning.
+- Commit 9f18ea2 pushed to criterball/ChronoSort (main). Pre-release v0.1.0:
+  https://github.com/criterball/ChronoSort/releases/tag/v0.1.0 — ChronoSort-0.1.0-windows-x64.zip (54.2 MB,
+  SHA-256 5f964e9e…a39643; no ChronoSortData / WebView2 profile). Notes start with the use-at-your-own-risk warning.
+- gh release --target needs a branch or full SHA (a short SHA gives HTTP 422).
+- NEXT: native app A6 Home tiles, then A7-A14, then group B.
+
 ## PAUSED 2026-11-28 (user: "time for a break, save progress and stop")
 - The user ASKED FOR the GitHub update (criterball/ChronoSort) + a release with the executables, marked
   "experimental, use at your own risk". Work done so far, NOT yet committed/pushed:

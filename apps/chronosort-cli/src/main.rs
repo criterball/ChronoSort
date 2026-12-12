@@ -383,7 +383,14 @@ fn faces_cmd(
     crops: Option<PathBuf>,
     json: Option<PathBuf>,
 ) -> anyhow::Result<()> {
+    // ChronoSortData beside the program first (where ChronoSort keeps everything); the older app's folder only
+    // until its files have been moved over (Settings -> Files of an older ChronoSort).
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("ChronoSortData").join("models").join("faces-opencv")))
+        .filter(|d| d.is_dir());
     let dir = models
+        .or(beside)
         .or_else(|| cs_ai::pack_dir("faces-opencv"))
         .ok_or_else(|| anyhow::anyhow!("no models folder; pass --models"))?;
     let det = dir.join("face_detection_yunet_2023mar.onnx");

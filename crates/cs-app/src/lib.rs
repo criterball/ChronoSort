@@ -3,15 +3,24 @@
 //! (`apps/chronosort-native`) calls it from worker threads. Moved here from the Tauri app's `src-tauri`
 //! (2026-11-27); the logic is the same, only the Tauri glue is gone.
 
+pub mod ai;
 pub mod batch;
 pub mod create;
+pub mod dups;
 pub mod edit;
 pub mod exiftool;
 pub mod fileops;
 pub mod meta;
+pub mod migrate;
+pub mod people;
+pub mod places;
+pub mod portable;
 pub mod print;
 pub mod privacy;
 pub mod rating;
+pub mod sort;
+pub mod thumbcache;
+pub mod vision;
 pub mod wallpaper;
 
 use std::path::Path;
@@ -56,4 +65,16 @@ pub fn open_any(p: &Path) -> Res<cs_image::Photo> {
             Err(e)
         }
     }
+}
+
+/// Key of a file's thumbnail in the shared cache (`ChronoSortData\cache`): path, size and modified time, so a
+/// changed file gets a new thumbnail. The File browser, Duplicates and People all use it.
+pub fn thumb_key(p: &Path, m: &std::fs::Metadata) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"fthumb1\0");
+    h.update(p.as_os_str().as_encoded_bytes());
+    h.update(&m.len().to_le_bytes());
+    let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    h.update(&t.to_le_bytes());
+    h.finalize().to_hex()[..32].to_string()
 }
