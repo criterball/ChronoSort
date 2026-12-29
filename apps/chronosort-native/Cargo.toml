@@ -1,6 +1,6 @@
 [package]
 name = "chronosort-native"
-version.workspace = true
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 description = "ChronoSort with a native Rust UI (egui): no WebView2, no browser engine, fully portable."
@@ -24,6 +24,7 @@ cs-video = { path = "../../crates/cs-video" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 cs-platform = { path = "../../crates/cs-platform" }
 cs-scan = { path = "../../crates/cs-scan" }
+cs-map = { path = "../../crates/cs-map" }
 cs-adjust = { path = "../../crates/cs-adjust" }
 cs-app = { path = "../../crates/cs-app" }
 cs-ai = { path = "../../crates/cs-ai" }

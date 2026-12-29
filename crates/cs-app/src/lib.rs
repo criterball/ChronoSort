@@ -9,6 +9,7 @@ pub mod create;
 pub mod dups;
 pub mod edit;
 pub mod exiftool;
+pub mod facetags;
 pub mod fileops;
 pub mod meta;
 pub mod migrate;
@@ -18,7 +19,10 @@ pub mod portable;
 pub mod print;
 pub mod privacy;
 pub mod rating;
+pub mod roam;
 pub mod sort;
+pub mod streetmap;
+pub mod tagmove;
 pub mod thumbcache;
 pub mod vision;
 pub mod wallpaper;
@@ -35,6 +39,15 @@ pub fn now_unix() -> i64 {
     cs_model::civil::system_to_unix(std::time::SystemTime::now())
 }
 
+/// Does a file of `len` bytes not fit on the drive of `dir`, whatever its free space (FAT32)?
+pub fn too_big_for(dir: &Path, len: u64) -> bool {
+    cs_platform::max_file_size(dir).is_some_and(|m| len > m)
+}
+
+/// What to do about it, for messages.
+pub const USE_EXFAT: &str =
+    "This drive is formatted as FAT32, which cannot hold files over 4 GB. Use a drive formatted as exFAT or NTFS.";
+
 /// Progress of a job over many files.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct Progress {
@@ -50,6 +63,24 @@ pub fn real_format(p: &Path) -> cs_scan::Format {
     let n = std::fs::File::open(p).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     cs_scan::sniff(&head[..n], &ext)
+}
+
+/// The picture as RGB for showing, printing and the like (longest side at most `side`), its colours made sRGB.
+pub fn srgb(img: &cs_image::Image, side: u32) -> Res<image::RgbImage> {
+    Ok(in_colours(cs_image::preview_rgb8(img, side)?, img, &cs_thumb::colour::Screen::default()))
+}
+
+/// `rgb` was made from `img`: its colours for that screen.
+pub(crate) fn in_colours(
+    rgb: image::RgbImage,
+    img: &cs_image::Image,
+    screen: &cs_thumb::colour::Screen,
+) -> image::RgbImage {
+    use cs_thumb::colour;
+    match &img.icc {
+        Some(icc) => colour::rgb(rgb, Some(icc), screen),
+        None => colour::rgb(rgb, colour::of_heic(None, img.cicp.map(|c| c.primaries)).as_deref(), screen),
+    }
 }
 
 /// Open any picture, RAW files through their embedded preview when the codecs cannot read them.

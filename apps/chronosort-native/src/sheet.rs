@@ -8,11 +8,11 @@ pub struct Sheet;
 
 impl eframe::App for Sheet {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(colors::BG).inner_margin(16.0)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(colors::bg()).inner_margin(16.0)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.label(RichText::new("ChronoSort UI font").font(bold(26.0)));
                 ui.label(
-                    RichText::new(format!("Inter + Tabler Icons · {} icons", icons::ALL.len())).color(colors::MUTED),
+                    RichText::new(format!("Inter + Tabler Icons · {} icons", icons::ALL.len())).color(colors::muted()),
                 );
                 ui.add_space(10.0);
                 for size in [16.0, 22.0] {
@@ -30,7 +30,7 @@ impl eframe::App for Sheet {
                         ui.vertical_centered(|ui| {
                             ui.set_width(142.0);
                             ui.label(RichText::new(*glyph).font(FontId::proportional(30.0)).color(Color32::WHITE));
-                            ui.label(RichText::new(*name).size(12.0).color(colors::MUTED));
+                            ui.label(RichText::new(*name).size(12.0).color(colors::muted()));
                         });
                         if (i + 1) % cols == 0 {
                             ui.end_row();

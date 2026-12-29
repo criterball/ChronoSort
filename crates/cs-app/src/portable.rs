@@ -11,14 +11,9 @@ pub const DATA_DIR: &str = "ChronoSortData";
 
 /// Files that make up the program (copied when present next to the running program).
 const PROGRAM_FILES: &[&str] =
-    &["ChronoSortNative.exe", "ChronoSort.exe", "WebView2Loader.dll", "chronosort-cli.exe", "README.txt", "LICENSE"];
+    &["ChronoSortNative.exe", "ChronoSort.exe", "chronosort-cli.exe", "README.txt", "LICENSE"];
 /// Folders of the program (copied whole).
 const PROGRAM_DIRS: &[&str] = &["exiftool", "licenses"];
-
-/// The older desktop app (ChronoSort.exe) keeps its files beside itself only with this marker.
-const MARKER_TEXT: &str = "This file switches on ChronoSort's portable mode.\r\n\
-Everything ChronoSort keeps (AI models, the people you named, settings) is stored in the\r\n\
-ChronoSortData folder next to the program, so it travels with this folder.\r\n";
 
 fn same_dir(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
@@ -161,7 +156,10 @@ pub fn make(
     if same_dir(&home, program_dir) {
         return Err("ChronoSort is already running from that folder. Choose another drive or folder.".into());
     }
-    let files = plan(program_dir, data, models)?;
+    let mut files = plan(program_dir, data, models)?;
+    let all = files.len();
+    files.retain(|(s, _)| !crate::too_big_for(target, std::fs::metadata(s).map_or(0, |m| m.len())));
+    let left_out = all - files.len();
     let total: u64 = files.iter().map(|(s, _)| std::fs::metadata(s).map_or(0, |m| m.len())).sum();
     if let Ok(free) = cs_platform::free_space(target)
         && free < total + (64 << 20)
@@ -173,6 +171,9 @@ pub fn make(
         ));
     }
     let mut notes = vec![];
+    if left_out > 0 {
+        notes.push(format!("{left_out} large AI file(s) were left out. {}", crate::USE_EXFAT));
+    }
     let mut done = 0u64;
     let mut copied = 0;
     let emit = |d: u64, f: &str| progress(d, total, f);
@@ -180,7 +181,14 @@ pub fn make(
         copied += usize::from(copy_file(src, &home.join(rel), &mut done, &emit).map_err(err)?);
     }
     std::fs::create_dir_all(&new_data).map_err(err)?;
-    std::fs::write(home.join("portable.txt"), MARKER_TEXT).map_err(err)?;
+
+    let missing = if models { crate::ai::bring_runtime(&new_data) } else { vec![] };
+    if !missing.is_empty() {
+        notes.push(format!(
+            "The AI engine may not start on a PC without Microsoft's Visual C++ runtime ({} not found here).",
+            missing.join(", ")
+        ));
+    }
 
     // The model list, pointing at the copies (stored relative, so drive letters do not matter).
     if models {
@@ -195,7 +203,8 @@ pub fn make(
                         g.path = new_data.join(rel);
                         out.packs.entry(pack.clone()).or_default().insert(role.clone(), g);
                     }
-                    _ => skipped_own = true,
+                    Ok(_) => {} // left out as too big, said above
+                    Err(_) => skipped_own = true,
                 }
             }
         }

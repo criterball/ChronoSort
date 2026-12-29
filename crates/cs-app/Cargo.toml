@@ -16,8 +16,10 @@ cs-vision = { path = "../cs-vision" }
 blake3 = "1.8.7"
 cs-exec = { path = "../cs-exec" }
 cs-geo = { path = "../cs-geo" }
+cs-tags = { path = "../cs-tags" }
 cs-image = { path = "../cs-image" }
 cs-meta = { path = "../cs-meta" }
+cs-map = { path = "../cs-map" }
 cs-model = { path = "../cs-model" }
 cs-platform = { path = "../cs-platform" }
 cs-scan = { path = "../cs-scan" }

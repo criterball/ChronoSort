@@ -3,7 +3,7 @@
 //! Ctrl+Z in the browser puts the previous wallpaper back.
 
 use crate::{bold, colors, icons};
-use egui::{Color32, RichText};
+use egui::RichText;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
@@ -51,13 +51,13 @@ impl WallDlg {
         egui::Modal::new(egui::Id::unique("wallpaper")).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.label(RichText::new(format!("{}  Set as desktop wallpaper", icons::WALLPAPER)).font(bold(18.0)));
-            ui.label(RichText::new(&name).color(colors::MUTED));
+            ui.label(RichText::new(&name).color(colors::muted()));
             ui.add_space(8.0);
             for (k, t, hint) in STYLES {
                 ui.radio_value(&mut self.style, k, format!("{t}  —  {hint}"));
             }
             if let Some(e) = &self.error {
-                ui.colored_label(colors::RED, e);
+                ui.colored_label(colors::red_text(), e);
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -68,7 +68,7 @@ impl WallDlg {
                 if ui
                     .add_enabled(
                         !busy,
-                        egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(colors::ACCENT),
+                        egui::Button::new(RichText::new(label).color(colors::on_accent())).fill(colors::accent()),
                     )
                     .clicked()
                 {

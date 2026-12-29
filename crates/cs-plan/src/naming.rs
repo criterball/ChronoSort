@@ -1,6 +1,7 @@
 //! File naming schemes and safe file names.
 
-use cs_model::ItemReport;
+use cs_model::{DateSource, ItemReport, Precision};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Naming {
@@ -10,6 +11,9 @@ pub enum Naming {
     DateTime,
     /// Template with tokens: {original} {year} {month} {day} {hour} {minute} {second}
     Template(String),
+    /// The folder's name and a running number, `2005-07-14 Beach 001`: for files without a date of their
+    /// own, or for all.
+    Folder { all: bool },
 }
 
 /// Why a naming pattern was refused. Messages are written for non-technical users.
@@ -71,6 +75,8 @@ impl Naming {
         match s {
             "keep" => return Ok(Naming::Keep),
             "datetime" => return Ok(Naming::DateTime),
+            "folder" => return Ok(Naming::Folder { all: false }),
+            "folder-all" => return Ok(Naming::Folder { all: true }),
             _ => {}
         }
         if s.trim().is_empty() {
@@ -126,7 +132,7 @@ impl Naming {
             name.rfind('.').filter(|&i| i > 0).map_or(name, |i| &name[..i]).to_string()
         };
         match self {
-            Naming::Keep => None,
+            Naming::Keep | Naming::Folder { .. } => None,
             Naming::DateTime => {
                 let d = crate::best_datetime(item, year)?;
                 let mut s = format!("{:04}-{:02}-{:02}", d.year, d.month?, d.day?);
@@ -158,6 +164,114 @@ impl Naming {
                 (!s.is_empty()).then_some(s)
             }
         }
+    }
+}
+
+/// Order in which people count: digits compare as numbers.
+pub(crate) fn natural(s: &str) -> Vec<(u64, String)> {
+    let mut out: Vec<(u64, String)> = vec![(0, String::new())];
+    let mut digits = String::new();
+    for c in s.chars().chain(['\0']) {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            continue;
+        }
+        if !digits.is_empty() {
+            out.push((digits.parse().unwrap_or(u64::MAX), String::new()));
+            digits.clear();
+        }
+        if let Some(l) = out.last_mut() {
+            l.1.extend(c.to_lowercase());
+        }
+    }
+    out
+}
+
+/// The photo itself knows its day: camera data, a sidecar or its file name (not the folder, not the file's date).
+fn own_date(i: &ItemReport) -> bool {
+    i.evidence.iter().any(|e| {
+        e.weight > 0.1
+            && e.date.precision >= Precision::Day
+            && !matches!(
+                e.source,
+                DateSource::FolderPath
+                    | DateSource::FsModified
+                    | DateSource::FsCreated
+                    | DateSource::AiEra
+                    | DateSource::AiFaces
+            )
+    })
+}
+
+/// Gives out "folder name 001", "… 002": counts for each folder name and each target folder.
+pub(crate) struct FolderNames {
+    all: Option<bool>,
+    root: String,
+    width: HashMap<String, usize>,
+    used: HashMap<String, usize>,
+}
+
+impl FolderNames {
+    pub fn new<'a>(naming: &Naming, root: &str, items: impl Iterator<Item = &'a ItemReport>) -> Self {
+        let all = if let Naming::Folder { all } = naming { Some(*all) } else { None };
+        let mut me = Self { all, root: root.into(), width: HashMap::new(), used: HashMap::new() };
+        if all.is_some() {
+            for i in items {
+                if let Some(b) = me.base(i) {
+                    *me.width.entry(crate::name_key(&b)).or_default() += 1;
+                }
+            }
+        }
+        me
+    }
+
+    /// The name part of the folder this file is named after; None: it keeps its name.
+    pub fn base(&self, i: &ItemReport) -> Option<String> {
+        let all = self.all?;
+        if !crate::is_media(i) || !all && own_date(i) {
+            return None;
+        }
+        let parts: Vec<&str> = i.rel_path.split('/').collect();
+        let (name, dirs) = parts.split_last()?;
+        // The nearest folder with a date, else the nearest one: "2005-07-14 Beach/DCIM/x.jpg" is the beach.
+        let dated = cs_meta::names::folder_dates(&i.rel_path);
+        let base = match dated.last() {
+            Some(f) if f.kind == cs_meta::FolderKind::YearMonthTree => {
+                let k = dirs.iter().rposition(|d| *d == f.folder)?;
+                format!("{} {}", f.folder, dirs.get(k + 1)?)
+            }
+            Some(f) => f.folder.clone(),
+            None => dirs.last().map_or(self.root.clone(), |d| d.to_string()),
+        };
+        let mut base = sanitize(base.trim());
+        while base.chars().count() > 100 {
+            base.pop();
+        }
+        let base = base.trim_end().to_string();
+        if base.is_empty() {
+            return None;
+        }
+        // Named like this already (an earlier run): it keeps its number.
+        let stem = name.rfind('.').filter(|&k| k > 0).map_or(*name, |k| &name[..k]);
+        let rest = stem.strip_prefix(base.as_str()).and_then(|r| r.strip_prefix(' '));
+        if rest.is_some_and(|r| r.len() >= 3 && r.bytes().all(|b| b.is_ascii_digit())) {
+            return None;
+        }
+        // "Beach 2005 014" lying in "2005": sorted and named by an earlier run.
+        if dirs.last().is_some_and(|d| d.len() == 4 && d.bytes().all(|b| b.is_ascii_digit()))
+            && stem.rsplit_once(' ').is_some_and(|(_, r)| r.len() >= 3 && r.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        Some(base)
+    }
+
+    pub fn next(&mut self, dir: &str, base: &str) -> String {
+        let key = crate::name_key(base);
+        let width = self.width.get(&key).map_or(3, |n| n.to_string().len().max(3));
+        let n = self.used.entry(crate::name_key(&format!("{dir}/{base}"))).or_default();
+        *n += 1;
+        format!("{base} {n:0width$}")
     }
 }
 

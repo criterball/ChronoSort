@@ -107,9 +107,14 @@ impl Db {
     }
 
     /// Remember faces of a person. Returns how many were added (at most
-    /// [`MAX_SAMPLES`] are kept per person; the oldest go first).
+    /// [`MAX_SAMPLES`] are kept per person; the oldest go first). A face belongs to one person: if the very same
+    /// face was remembered before (for this person, or by mistake for another), that older entry goes.
     pub fn add_samples(&self, person_id: i64, samples: &[Sample]) -> Result<usize> {
         self.batch(|db| {
+            let mut old = db.conn.prepare("DELETE FROM face_samples WHERE embedding = ?1")?;
+            for s in samples {
+                old.execute([to_blob(&s.embedding)])?;
+            }
             let mut st = db
                 .conn
                 .prepare("INSERT INTO face_samples (person_id, embedding, year, crop) VALUES (?1, ?2, ?3, ?4)")?;
@@ -118,6 +123,16 @@ impl Db {
             }
             db.trim_samples(person_id)?;
             Ok(samples.len().min(MAX_SAMPLES))
+        })
+    }
+
+    /// These faces turned out to be someone else: whoever they were remembered for, they go.
+    pub fn remove_faces(&self, embeddings: &[&[f32]]) -> Result<()> {
+        self.batch(|db| {
+            for e in embeddings {
+                db.conn.execute("DELETE FROM face_samples WHERE embedding = ?1", [to_blob(e)])?;
+            }
+            Ok(())
         })
     }
 
@@ -218,6 +233,20 @@ mod tests {
         assert!(db.delete_person(a).unwrap());
         let left: i64 = db.conn().query_row("SELECT COUNT(*) FROM face_samples", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0, "forgetting a person removes every sample");
+    }
+
+    /// Two children named as one, then split and named again: the first person keeps none of the other's faces.
+    #[test]
+    fn a_face_belongs_to_one_person() {
+        let db = Db::open_in_memory().unwrap();
+        let (a, b) = (db.add_person("Anna").unwrap(), db.add_person("Ben").unwrap());
+        db.add_samples(a, &[s(0.1, None), s(0.2, None), s(0.8, None)]).unwrap();
+        db.add_samples(b, &[s(0.8, None)]).unwrap();
+        db.add_samples(a, &[s(0.1, None), s(0.2, None)]).unwrap();
+        let n: Vec<usize> = db.all_samples().unwrap().iter().map(|p| p.2.len()).collect();
+        assert_eq!(n, [2, 1]);
+        db.remove_faces(&[&[0.1, 0.9]]).unwrap();
+        assert_eq!(db.all_samples().unwrap()[0].2.len(), 1);
     }
 
     #[test]

@@ -6,14 +6,18 @@
 Private, local sorter that puts photos and videos into **year folders**, with safety as the first priority. Your photos and videos never leave your PC.
 
 - **Never damages originals.** Copy mode by default. Every copy is hash-verified, timestamps are preserved, nothing is ever overwritten, and every action is logged so it can be undone.
+- **Sort in place.** Instead of copying, sort inside the folder itself: files are only renamed on the same drive, you see every new name first, and one click undoes it.
+- **Names from folders.** Photos without a date of their own can be named after their dated folder with a running number, such as `2005-07-14 Beach 001.jpg`.
 - **Explains each date.** EXIF, video metadata, sidecars (XMP, Google Takeout), filenames and folders are weighed against each other and checked for conflicts.
 - **Asks when unsure.** A thumbnail review page lets you confirm or correct the year, and batch-confirm whole boxes of scans.
 - **Find duplicates.** Identical copies with a large preview of each, so you choose which one to keep.
 - **People.** Name the people in your photos; ChronoSort learns their faces (OpenCV YuNet + SFace) on this PC only.
 - **Ask the AI.** For photos without a reliable date, a local vision model (Qwen3-VL via llama.cpp) reads printed date stamps and guesses the era. It is only a suggestion and never accepted without you.
-- **Add a place.** Write a town or country (GPS + place name) into many photos at once, from a built-in offline list of places, with undo.
+- **Add a place.** Write a town or country (GPS + place name) into many photos at once, from a built-in offline list of places or map, with undo. Photos that only have a GPS position can get the names of their town, area and country.
 - **Portable mode.** Run ChronoSort from a USB stick and take your models and named people with it.
-- **No online AI.** The internet is used only if you click Download for a model or engine, and every download is checked by SHA-256.
+- **No online AI.** The internet is used only if you click Download: for a model or engine (checked by SHA-256), or for a street map of a region (from Geofabrik; that server then sees your internet address and the region).
+- **Streets on the offline map.** Add the streets of a region once ([OpenStreetMap](https://www.openstreetmap.org/copyright) data, © OpenStreetMap contributors, ODbL); after that the map works without internet.
+- **Screens.** Photos in the right colours for your screen, the selected photo large on a second screen, and pictures of the screen, a window or an area.
 - Windows first, then Linux and macOS.
 
 - **Browse, view and tidy up.** ChronoSort opens in a built-in file browser with thumbnails, a full-screen viewer, simple edits (turn, flip, crop, resize; JPEG turns are lossless), photo information you can edit, and safe file housekeeping with Undo.
@@ -25,12 +29,12 @@ Private, local sorter that puts photos and videos into **year folders**, with sa
 
 Experimental software: **use at your own risk**, and keep a backup of your photos.
 
-### Two apps while ChronoSort moves to a native UI
-- `ChronoSort.exe` — the full app (sorting, duplicates, people, places, AI) with a WebView2 window.
-- `ChronoSortNative.exe` — **preview** of the new native Rust app (egui, no WebView2, fully portable: everything
-  it keeps stays in `ChronoSortData` beside it). Today it has the file browser, viewer and editing, video and
-  slideshow, batch convert / rename, contact sheets / PDF / ZIP, printing, wallpaper, stars, tags, filters,
-  compare side by side, histogram and magnifier. Sorting, duplicates, people, places and the AI come next.
+### One folder, nothing installed
+ChronoSort is a native Rust app (egui): no installer, no WebView2, no browser engine. Everything it keeps (settings,
+named people, AI models and engine, thumbnails) stays in `ChronoSortData` beside the program, never in AppData.
+Copy the folder to a USB stick or another PC and it carries on there; folders remembered on the stick are found
+again when the stick gets another drive letter. Undo information for changed photos stays in a `.chronosort` folder
+beside those photos.
 
 ChronoSort is built with the help of Claude (Anthropic's AI assistant).
 
@@ -45,11 +49,10 @@ See [docs/ROADMAP.md](docs/ROADMAP.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE
 ```bash
 . scripts/env.sh                                  # Git Bash   (PowerShell: . .\scripts\env.ps1)
 bash scripts/check.sh                             # fmt + clippy + tests + Linux/macOS check + audit
-(cd apps/chronosort-app && npm install && npm run build)                  # UI
-cargo build --release -p chronosort-app --features chronosort-app/custom-protocol   # ChronoSort.exe
+cargo build --release -p chronosort-native                                # ChronoSortNative.exe, shipped as ChronoSort.exe
 cargo build --release -p chronosort                                       # chronosort-cli.exe
 ```
-Release files go to `dist/` (ChronoSort.exe + WebView2Loader.dll, chronosort-cli.exe, and the `exiftool/` folder, which "Add a place" needs next to the program).
+Release files go to `dist/` (ChronoSort.exe, chronosort-cli.exe, and the `exiftool/` folder, which is needed for "All tags" and for the few files and changes that ChronoSort does not write itself).
 
 ## Command line
 ```bash
@@ -76,8 +79,9 @@ chronosort-cli testgen OUT  /  eval CORPUS                                      
 | `crates/cs-faces` | face finding + fingerprints (YuNet + SFace ONNX), grouping, people |
 | `crates/cs-ai` | hardware tiers, model catalogue, verified resumable downloads |
 | `crates/cs-vision` | local llama-server sidecar (loopback, random key) for date suggestions |
-| `crates/cs-geo` | offline place list, GPS + place names via ExifTool, backups + undo |
+| `crates/cs-tags` | our own reader and writer for the information in JPEG, PNG and WebP (EXIF, XMP, IPTC, comment); never touches the picture |
+| `crates/cs-geo` | built-in town list (GeoNames, packed by `scripts/make-towns.py`), GPS + place names, backups + undo; ExifTool for the other file types |
+| `crates/cs-map` | the offline map: Natural Earth data (public domain) packed by `scripts/make-map.py`, drawn without a browser |
 | `crates/cs-testgen` | synthetic edge-case corpus + evaluator |
 | `apps/chronosort-cli` | command line (`chronosort-cli`) |
-| `apps/chronosort-app` | desktop app: Tauri 2 (Rust) + Svelte 5 UI |
 | `third_party/` | review notes for every reused project |

@@ -63,6 +63,17 @@ static DATE_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+/// `20050714 Beach`.
+static DATE_COMPACT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(18[2-9][0-9]|19[0-9]{2}|20[0-9]{2})(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])(?:[^0-9]|$)").unwrap()
+});
+/// `14.07.2005 Beach`: which of the two is the month depends on the country, so only the year counts.
+static DATE_DAY_FIRST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:0?[1-9]|[12][0-9]|3[01])([-_. ])(?:0?[1-9]|[12][0-9]|3[01])[-_. ](18[2-9][0-9]|19[0-9]{2}|20[0-9]{2})(?:[^0-9]|$)",
+    )
+    .unwrap()
+});
 static MONTH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)^(?:(0?[1-9]|1[0-2])(?:[^0-9].*)?|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|(18[2-9][0-9]|19[0-9]{2}|20[0-9]{2})[-_. ](0[1-9]|1[0-2]).*)$",
@@ -142,7 +153,7 @@ pub fn folder_dates(rel: &str) -> Vec<FolderDate> {
                 FolderKind::YearExact
             };
             out.push(FolderDate { date: PartialDate::year(year), kind, folder: dir.to_string() });
-        } else if let Some(c) = DATE_PREFIX.captures(dir) {
+        } else if let Some(c) = DATE_PREFIX.captures(dir).or_else(|| DATE_COMPACT.captures(dir)) {
             let mut d = PartialDate::year(n(&c, 1).unwrap_or(0));
             d.month = n(&c, 2);
             d.precision = Precision::Month;
@@ -151,6 +162,9 @@ pub fn folder_dates(rel: &str) -> Vec<FolderDate> {
                 d.precision = Precision::Day;
             }
             out.push(FolderDate { date: d, kind: FolderKind::DatePrefix, folder: dir.to_string() });
+        } else if let Some(c) = DATE_DAY_FIRST.captures(dir) {
+            let date = PartialDate::year(n(&c, 2).unwrap_or(0));
+            out.push(FolderDate { date, kind: FolderKind::DatePrefix, folder: dir.to_string() });
         } else {
             let years: Vec<i16> = DIGIT_RUN
                 .find_iter(dir)
@@ -175,6 +189,19 @@ pub fn folder_dates(rel: &str) -> Vec<FolderDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_with_dates() {
+        let of = |d: &str| {
+            folder_dates(&format!("{d}/x.jpg")).first().map(|f| (f.date.year, f.date.month, f.date.day, f.kind))
+        };
+        let p = FolderKind::DatePrefix;
+        assert_eq!(of("20050714 Beach"), Some((2005, Some(7), Some(14), p)));
+        assert_eq!(of("2005-07-14 15.30 Beach"), Some((2005, Some(7), Some(14), p)));
+        assert_eq!(of("14.07.2005 Beach"), Some((2005, None, None, p)));
+        assert_eq!(of("20051399"), None);
+        assert_eq!(of("200507141530"), None);
+    }
 
     fn one(name: &str) -> Option<(i16, NameKind)> {
         name_dates(name).first().map(|d| (d.date.year, d.kind))

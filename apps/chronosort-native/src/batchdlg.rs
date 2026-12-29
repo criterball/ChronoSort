@@ -6,7 +6,7 @@
 
 use crate::{bold, colors, icons};
 use cs_app::batch::{ConvertOpts, Progress, RenameOpts, RenameRow, Resize};
-use egui::{Color32, RichText};
+use egui::RichText;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -204,18 +204,26 @@ impl BatchDlg {
                 Tab::Rename => self.rename_ui(ui),
             }
             if let Some(e) = &self.error {
-                ui.colored_label(colors::RED, e);
+                ui.colored_label(colors::red_text(), e);
             }
             if busy {
                 let p = self.progress.lock().map(|p| p.clone()).unwrap_or_default();
-                let f = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0.0 };
-                ui.add(
-                    egui::ProgressBar::new(f).show_percentage().text(format!("{} of {} · {}", p.done, p.total, p.name)),
+                crate::work::strip(
+                    ui,
+                    "batch",
+                    &crate::work::Job {
+                        tone: crate::work::Tone::Browse,
+                        title: "",
+                        note: &p.name,
+                        done: p.done as u64,
+                        total: p.total as u64,
+                        unit: "files",
+                    },
                 );
             }
             if let Some((text, folder)) = &self.result {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(text).color(colors::GREEN));
+                    ui.label(RichText::new(text).color(colors::green()));
                     if let Some(f) = folder
                         && ui.link("Open the folder").clicked()
                     {
@@ -243,7 +251,8 @@ impl BatchDlg {
                             if ui
                                 .add_enabled(
                                     !busy && n > 0,
-                                    egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(colors::ACCENT),
+                                    egui::Button::new(RichText::new(label).color(colors::on_accent()))
+                                        .fill(colors::accent()),
                                 )
                                 .clicked()
                             {
@@ -258,7 +267,8 @@ impl BatchDlg {
                             if ui
                                 .add_enabled(
                                     ok,
-                                    egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(colors::ACCENT),
+                                    egui::Button::new(RichText::new(label).color(colors::on_accent()))
+                                        .fill(colors::accent()),
                                 )
                                 .clicked()
                             {
@@ -283,7 +293,7 @@ impl BatchDlg {
 
     fn convert_ui(&mut self, ui: &mut egui::Ui) {
         let hint = |ui: &mut egui::Ui, t: &str| {
-            ui.label(RichText::new(t).size(13.0).color(colors::MUTED));
+            ui.label(RichText::new(t).size(13.0).color(colors::muted()));
         };
         let n = self.pictures.len();
         hint(
@@ -309,7 +319,7 @@ impl BatchDlg {
             }
         });
         ui.add_space(4.0);
-        ui.label(RichText::new("SIZE").font(bold(12.0)).color(colors::MUTED));
+        ui.label(RichText::new("SIZE").font(bold(12.0)).color(colors::muted()));
         ui.radio_value(&mut self.size, Size::Keep, "Keep the size");
         ui.horizontal(|ui| {
             ui.radio_value(&mut self.size, Size::Long, "Longest side");
@@ -364,7 +374,7 @@ impl BatchDlg {
 
     fn rename_ui(&mut self, ui: &mut egui::Ui) {
         let hint = |ui: &mut egui::Ui, t: &str| {
-            ui.label(RichText::new(t).size(13.0).color(colors::MUTED));
+            ui.label(RichText::new(t).size(13.0).color(colors::muted()));
         };
         ui.horizontal(|ui| {
             ui.label("New name");
@@ -435,7 +445,7 @@ impl BatchDlg {
                     "{problems} name{} a change before renaming.",
                     if problems == 1 { " needs" } else { "s need" }
                 ))
-                .color(colors::RED),
+                .color(colors::red_text()),
             );
         } else {
             hint(
@@ -449,14 +459,14 @@ impl BatchDlg {
         egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
             egui::Grid::new("rename-preview").striped(true).num_columns(3).spacing([10.0, 3.0]).show(ui, |ui| {
                 for r in self.preview.iter().take(500) {
-                    ui.label(RichText::new(&r.old).size(13.0).color(colors::MUTED));
+                    ui.label(RichText::new(&r.old).size(13.0).color(colors::muted()));
                     ui.label(icons::FORWARD);
                     let c = if r.problem.is_some() {
-                        colors::RED
+                        colors::red_text()
                     } else if r.old == r.new {
-                        colors::MUTED
+                        colors::muted()
                     } else {
-                        colors::TEXT
+                        colors::text()
                     };
                     let t = match &r.problem {
                         Some(p) => format!("{}   ({p})", r.new),

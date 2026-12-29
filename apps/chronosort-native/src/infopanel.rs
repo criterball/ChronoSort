@@ -64,6 +64,8 @@ pub struct InfoPanel {
     saving: bool,
     /// Something was written: the viewer reloads the picture and the browser its listing.
     pub saved: Option<String>,
+    /// The street looked up last: where, with how many street files, and its name.
+    near: Option<((f64, f64), usize, Option<String>)>,
 }
 
 impl InfoPanel {
@@ -79,6 +81,7 @@ impl InfoPanel {
             original: Form::default(),
             saving: false,
             saved: None,
+            near: None,
         }
     }
 
@@ -123,6 +126,16 @@ impl InfoPanel {
             "City" => names.iter().map(|n| self.find(n)).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "),
             _ => names.iter().map(|n| self.find(n)).find(|s| !s.is_empty()).unwrap_or_default(),
         }
+    }
+
+    /// The street the photo was taken at, when the streets of that region are here.
+    fn street(&mut self) -> Option<String> {
+        let at = self.info.as_ref()?.gps?;
+        let files = cs_map::streets::all().len();
+        if self.near.as_ref().is_none_or(|n| (n.0, n.1) != (at, files)) {
+            self.near = Some((at, files, cs_map::streets::nearest(at.1, at.0, 100.0)));
+        }
+        self.near.as_ref()?.2.clone()
     }
 
     fn start_edit(&mut self) {
@@ -218,14 +231,14 @@ impl InfoPanel {
             }
         }
 
-        ui.label(RichText::new("FILE").font(bold(12.0)).color(colors::MUTED));
+        ui.label(RichText::new("FILE").font(bold(12.0)).color(colors::muted()));
         let changed = (entry.modified > 0).then(|| {
             let (y, mo, d, h, mi, _) = cs_model::civil::from_unix(entry.modified);
             format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02} (UTC)")
         });
         egui::Grid::new("file-grid").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
             let mut r = |k: &str, v: String| {
-                ui.label(RichText::new(k).color(colors::MUTED));
+                ui.label(RichText::new(k).color(colors::muted()));
                 ui.add(egui::Label::new(RichText::new(v).color(Color32::WHITE)).wrap());
                 ui.end_row();
             };
@@ -254,29 +267,49 @@ impl InfoPanel {
         });
         ui.separator();
         if let Some(e) = &self.error {
-            ui.colored_label(colors::RED, e);
+            ui.colored_label(colors::red_text(), e);
         }
         if self.info.is_none() && self.error.is_none() {
-            ui.label(RichText::new("Reading…").color(colors::MUTED));
+            ui.label(RichText::new("Reading…").color(colors::muted()));
             return;
         }
         egui::ScrollArea::vertical().id_salt("info-scroll").auto_shrink([false, false]).show(ui, |ui| match self.tab {
             Tab::Summary => {
                 egui::Grid::new("exif-grid").num_columns(2).spacing([12.0, 4.0]).striped(true).show(ui, |ui| {
-                    for (label, names) in ROWS {
-                        ui.label(RichText::new(*label).color(colors::MUTED));
-                        ui.add(egui::Label::new(RichText::new(self.row(names)).color(Color32::WHITE)).wrap());
+                    // Only what the photo has: most pictures fill a few of these rows.
+                    let rows: Vec<(&str, String)> =
+                        ROWS.iter().map(|(l, n)| (*l, self.row(n))).filter(|(_, v)| !v.trim().is_empty()).collect();
+                    for (label, value) in rows {
+                        ui.label(RichText::new(label).color(colors::muted()));
+                        ui.add(egui::Label::new(RichText::new(value).color(Color32::WHITE)).wrap());
                         ui.end_row();
                     }
-                    ui.label(RichText::new("GPS").color(colors::MUTED));
-                    let g = self
-                        .info
-                        .as_ref()
-                        .and_then(|i| i.gps)
-                        .map(|(a, b)| format!("{a:.5}, {b:.5}"))
-                        .unwrap_or_default();
-                    ui.label(RichText::new(g).color(Color32::WHITE));
-                    ui.end_row();
+                    if let Some((a, b)) = self.info.as_ref().and_then(|i| i.gps) {
+                        ui.label(RichText::new("GPS").color(colors::muted()));
+                        ui.label(RichText::new(format!("{a:.5}, {b:.5}")).color(Color32::WHITE));
+                        ui.end_row();
+                    }
+                    if let Some(s) = self.street() {
+                        ui.label(RichText::new("Street").color(colors::muted()));
+                        ui.add(egui::Label::new(RichText::new(s).color(Color32::WHITE)).wrap());
+                        ui.end_row();
+                    }
+                    // What the position is called, when the photo does not say it itself.
+                    if let Some((lat, lon)) = self.info.as_ref().and_then(|i| i.gps)
+                        && self.row(&["City", "State", "Country"]).is_empty()
+                    {
+                        ui.label(RichText::new("Near").color(colors::muted()));
+                        let t = match cs_app::places::places_now() {
+                            Some(l) => l.names_at(lat, lon).map_or("no town nearby".into(), |n| n.label()),
+                            None => {
+                                let ctx = ctx.clone();
+                                cs_app::places::load_places(move || ctx.request_repaint());
+                                "Looking it up …".into()
+                            }
+                        };
+                        ui.add(egui::Label::new(RichText::new(t).color(Color32::WHITE)).wrap());
+                        ui.end_row();
+                    }
                 });
             }
             Tab::All => {
@@ -290,8 +323,8 @@ impl InfoPanel {
                             f.is_empty() || format!("{}{}{}", t.group, t.name, t.value).to_lowercase().contains(&f)
                         }) {
                             ui.vertical(|ui| {
-                                ui.label(RichText::new(&t.name).color(colors::MUTED));
-                                ui.label(RichText::new(&t.group).size(11.0).color(colors::MUTED));
+                                ui.label(RichText::new(&t.name).color(colors::muted()));
+                                ui.label(RichText::new(&t.group).size(11.0).color(colors::muted()));
                             });
                             ui.add(egui::Label::new(RichText::new(&t.value).color(Color32::WHITE)).wrap());
                             ui.end_row();
@@ -305,7 +338,7 @@ impl InfoPanel {
                 let mut save = false;
                 if let Some(f) = &mut self.form {
                     let field = |ui: &mut egui::Ui, label: &str, v: &mut String, hint: &str, multi: bool| {
-                        ui.label(RichText::new(label).color(colors::MUTED));
+                        ui.label(RichText::new(label).color(colors::muted()));
                         let te = if multi {
                             egui::TextEdit::multiline(v).desired_rows(2)
                         } else {
@@ -323,7 +356,7 @@ impl InfoPanel {
                         field(ui, "JPEG comment", &mut f.comment, "", false);
                     }
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Place (GPS)").color(colors::MUTED));
+                    ui.label(RichText::new("Place (GPS)").color(colors::muted()));
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut f.lat).hint_text("Latitude").desired_width(120.0));
                         ui.add(egui::TextEdit::singleline(&mut f.lon).hint_text("Longitude").desired_width(120.0));
@@ -335,7 +368,7 @@ impl InfoPanel {
                     ui.label(
                         RichText::new("The town search moves over with the Places screen; numbers work now.")
                             .size(12.0)
-                            .color(colors::MUTED),
+                            .color(colors::muted()),
                     );
                     ui.add_space(6.0);
                     ui.label(
@@ -343,7 +376,7 @@ impl InfoPanel {
                             "A safety copy is kept first; Ctrl+Z in the browser puts the old information back.",
                         )
                         .size(12.5)
-                        .color(colors::MUTED),
+                        .color(colors::muted()),
                     );
                     ui.horizontal(|ui| {
                         cancel = ui.add_enabled(!self.saving, egui::Button::new("Cancel")).clicked();
@@ -351,7 +384,8 @@ impl InfoPanel {
                         save = ui
                             .add_enabled(
                                 !self.saving,
-                                egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(colors::ACCENT),
+                                egui::Button::new(RichText::new(label).color(colors::on_accent()))
+                                    .fill(colors::accent()),
                             )
                             .clicked();
                     });

@@ -6,6 +6,7 @@
 
 use crate::fileops::{self, Op, Undo};
 use crate::{Res, err};
+use cs_geo::writer::Outcome;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -84,6 +85,37 @@ pub fn read(file: &Path) -> Res<MetaInfo> {
     let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     info.writable = WRITABLE.contains(&ext.as_str());
     Ok(info)
+}
+
+/// Write `args` into one file: a verified copy goes to `.chronosort/info-backups/<run>/` first, and a
+/// write that fails is put back at once. Returns what [`Undo::MetaEditedMany`]
+/// needs, or `None` when the file was like this already.
+pub(crate) fn write_backed(
+    w: &mut cs_geo::writer::Writer,
+    file: &Path,
+    args: &[String],
+    run: &str,
+) -> Res<Option<(PathBuf, PathBuf, String)>> {
+    let dir = file.parent().ok_or("no folder")?;
+    let name = file.file_name().ok_or("no name")?.to_string_lossy().into_owned();
+    let saved = fileops::free_name(&dir.join(".chronosort").join("info-backups").join(run), &name);
+    let before = backup(file, &saved)?;
+    let out = w.write(file, args);
+    let after = cs_core::hash_file(file).map_err(err);
+    if matches!(out, Ok(Outcome::Changed)) && after.as_ref().is_ok_and(|h| *h != before) {
+        return Ok(Some((file.to_path_buf(), saved, after?)));
+    }
+    if after.ok().as_deref() != Some(before.as_str()) {
+        std::fs::copy(&saved, file).map_err(|e| {
+            format!("The change failed and the photo could not be put back ({e}); its copy is {}", saved.display())
+        })?;
+    }
+    let _ = std::fs::remove_file(&saved);
+    match out {
+        Ok(Outcome::Failed(why)) => Err(why),
+        Ok(_) => Ok(None),
+        Err(e) => Err(err(e)),
+    }
 }
 
 /// Fields the edit mode can change. `None` = leave as it is; `Some("")` = remove.
@@ -171,8 +203,11 @@ pub fn write_args(c: &MetaChanges) -> Res<Vec<String>> {
     }
     if let Some(k) = &c.keywords {
         let words: Vec<String> = k.iter().map(|w| clean(w)).filter(|w| !w.is_empty()).collect();
-        a.push("-XMP-dc:Subject=".into());
-        a.extend(words.iter().map(|w| format!("-XMP-dc:Subject+={w}")));
+        // The new words, one by one, take the place of all old ones ("=" and then "+=" would keep the old ones).
+        if words.is_empty() {
+            a.push("-XMP-dc:Subject=".into());
+        }
+        a.extend(words.iter().map(|w| format!("-XMP-dc:Subject={w}")));
         a.push(format!("-EXIF:XPKeywords={}", words.join(";")));
     }
     if let Some(t) = &c.author {
@@ -265,36 +300,17 @@ pub fn backup(src: &Path, dst: &Path) -> Res<String> {
 
 pub fn write(file: &Path, changes: &MetaChanges) -> Res<MetaInfo> {
     fileops::guard(file)?;
-    let mut args = write_args(changes)?;
-    let dir = file.parent().ok_or("no folder")?;
-    let run = format!("{}", crate::now_unix());
-    let bdir = dir.join(".chronosort").join("info-backups").join(&run);
-    let name = file.file_name().ok_or("no name")?.to_string_lossy().into_owned();
-    let saved: PathBuf = fileops::free_name(&bdir, &name);
-    let before = backup(file, &saved)?;
-    args.push(file.to_string_lossy().into_owned());
-    let out = run_exiftool(args);
-    let ok = matches!(&out, Ok(l) if l.iter().any(|x| x.contains("1 image files updated")));
-    if !ok {
-        if cs_core::hash_file(file).ok().as_deref() != Some(before.as_str()) {
-            let _ = std::fs::copy(&saved, file);
-        }
-        let _ = std::fs::remove_file(&saved);
-        let why = match out {
-            Ok(l) => l
-                .into_iter()
-                .find(|x| x.contains("Error") || x.contains("Warning"))
-                .unwrap_or_else(|| "nothing was written".into()),
-            Err(e) => e,
-        };
-        return Err(format!("The information could not be saved: {why}"));
-    }
-    let after = cs_core::hash_file(file).map_err(err)?;
+    let args = write_args(changes)?;
+    let run = crate::now_unix().to_string();
+    let done = write_backed(&mut crate::exiftool::writer(), file, &args, &run)
+        .map_err(|why| format!("The information could not be saved: {why}"))?;
+    let Some((file, backup, after)) = done else { return read(file) };
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     fileops::push(Op {
         label: format!("Change the information of “{name}”"),
-        undo: Undo::MetaEdited { file: file.to_path_buf(), backup: saved, after },
+        undo: Undo::MetaEdited { file: file.clone(), backup, after },
     });
-    read(file)
+    read(&file)
 }
 
 #[cfg(test)]
@@ -321,7 +337,7 @@ mod tests {
         };
         let a = write_args(&c).unwrap();
         assert!(a.contains(&"-XMP-dc:Title=Beach day".to_string()));
-        assert!(a.contains(&"-XMP-dc:Subject+=sea".to_string()) && a.contains(&"-EXIF:XPKeywords=sea;sun".to_string()));
+        assert!(a.contains(&"-XMP-dc:Subject=sea".to_string()) && a.contains(&"-EXIF:XPKeywords=sea;sun".to_string()));
         assert!(
             a.contains(&"-EXIF:GPSLatitudeRef=S".to_string()) && a.contains(&"-EXIF:GPSLongitudeRef=E".to_string())
         );

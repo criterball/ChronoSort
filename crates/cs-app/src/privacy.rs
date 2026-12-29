@@ -1,7 +1,7 @@
 //! Lossless JPEG crop to a new file (viewer → Crop), and removing information
 //! from photos before sharing them (right-click → Remove photo information).
 //!
-//! Removing information works like star ratings: one ExifTool run per file, a
+//! Removing information works like star ratings: each file by itself, a
 //! verified backup first (`.chronosort/info-backups/<run>/`), file dates kept,
 //! and one Undo for the whole batch.
 
@@ -42,20 +42,13 @@ pub fn lossless_crop_file(src: &Path, x: u32, y: u32, w: u32, h: u32) -> Res<Cro
         f.sync_all().map_err(err)?;
     }
     // The EXIF size and the small built-in preview still describe the whole picture: fix them.
-    if let Ok(exe) = crate::exiftool::path()
-        && let Ok(mut et) = cs_geo::exiftool::ExifTool::start(&exe)
-    {
-        let args: Vec<String> = vec![
-            "-charset".into(),
-            "filename=utf8".into(),
-            "-overwrite_original".into(),
-            format!("-ExifIFD:ExifImageWidth={}", used.2),
-            format!("-ExifIFD:ExifImageHeight={}", used.3),
-            "-IFD1:all=".into(),
-            target.to_string_lossy().into_owned(),
-        ];
-        let _ = et.run(&args);
-    }
+    let args = [
+        "-overwrite_original".to_string(),
+        format!("-ExifIFD:ExifImageWidth={}", used.2),
+        format!("-ExifIFD:ExifImageHeight={}", used.3),
+        "-IFD1:all=".into(),
+    ];
+    let _ = crate::exiftool::writer().write(&target, &args);
     if let (Ok(t), Ok(f)) = (cs_platform::read_times(src), std::fs::File::options().write(true).open(&target)) {
         let _ = cs_platform::apply_times(&f, &t);
     }
@@ -71,8 +64,8 @@ pub fn lossless_crop_file(src: &Path, x: u32, y: u32, w: u32, h: u32) -> Res<Cro
 
 // ------------------------------------------------------- remove information
 
-/// ExifTool arguments: "all" = everything except the turn and the colour profile
-/// (so the photo still looks the same); "place" = position and place names only.
+/// The changes: "all" = everything except the turn and the colour profile
+/// (so the photo still looks the same); "place" = position and place names only; "people" = names and face frames.
 pub fn strip_args(what: &str) -> Res<Vec<String>> {
     let mut a: Vec<String> = ["-charset", "filename=utf8", "-overwrite_original", "-P"].map(String::from).to_vec();
     match what {
@@ -100,6 +93,7 @@ pub fn strip_args(what: &str) -> Res<Vec<String>> {
             ]
             .map(String::from),
         ),
+        "people" => a.extend(["-XMP-iptcExt:PersonInImage=", "-XMP-mwg-rs:all=", "-XMP-MP:all="].map(String::from)),
         _ => return Err("Choose what to remove.".into()),
     }
     Ok(a)
@@ -118,7 +112,7 @@ pub fn strip_files(files: &[PathBuf], what: &str, emit: impl Fn(Progress)) -> Re
     if files.is_empty() {
         return Err("Select one or more photos first.".into());
     }
-    let mut et = cs_geo::exiftool::ExifTool::start(&crate::exiftool::path()?).map_err(err)?;
+    let mut w = crate::exiftool::writer();
     let run = format!("{}", crate::now_unix());
     let mut rep = StripReport::default();
     let mut undo = Vec::new();
@@ -132,7 +126,7 @@ pub fn strip_files(files: &[PathBuf], what: &str, emit: impl Fn(Progress)) -> Re
             bytes_total: 0,
             current: name.clone(),
         });
-        match strip_one(&mut et, file, &args, &run) {
+        match strip_one(&mut w, file, &args, &run) {
             Ok(Some(u)) => {
                 rep.done += 1;
                 undo.push(u);
@@ -144,7 +138,11 @@ pub fn strip_files(files: &[PathBuf], what: &str, emit: impl Fn(Progress)) -> Re
     emit(Progress { files_done: total, files_total: total, bytes_done: 0, bytes_total: 0, current: String::new() });
     if !undo.is_empty() {
         let n = undo.len();
-        let what = if what == "place" { "Remove the place from" } else { "Remove the information from" };
+        let what = match what {
+            "place" => "Remove the place from",
+            "people" => "Remove the names of people from",
+            _ => "Remove the information from",
+        };
         fileops::push(Op {
             label: format!("{what} {n} {}", if n == 1 { "photo" } else { "photos" }),
             undo: Undo::MetaEditedMany(undo),
@@ -155,7 +153,7 @@ pub fn strip_files(files: &[PathBuf], what: &str, emit: impl Fn(Progress)) -> Re
 
 /// One file: `None` when there was nothing to remove.
 fn strip_one(
-    et: &mut cs_geo::exiftool::ExifTool,
+    w: &mut cs_geo::writer::Writer,
     file: &Path,
     args: &[String],
     run: &str,
@@ -165,31 +163,7 @@ fn strip_one(
     if !crate::meta::WRITABLE.contains(&ext.as_str()) && !matches!(ext.as_str(), "mp4" | "mov" | "m4v") {
         return Err("ChronoSort cannot change this kind of file.".into());
     }
-    let dir = file.parent().ok_or("no folder")?;
-    let name = file.file_name().ok_or("no name")?.to_string_lossy().into_owned();
-    let saved = fileops::free_name(&dir.join(".chronosort").join("info-backups").join(run), &name);
-    let before = crate::meta::backup(file, &saved)?;
-    let mut a = args.to_vec();
-    a.push(file.to_string_lossy().into_owned());
-    let out = et.run(&a).map_err(err);
-    let changed = matches!(&out, Ok(l) if l.iter().any(|x| x.contains("1 image files updated")));
-    let after = cs_core::hash_file(file).map_err(err)?;
-    if !changed || after == before {
-        // Nothing written (or nothing to remove): put back exactly what was there.
-        if after != before {
-            let _ = std::fs::copy(&saved, file);
-        }
-        let _ = std::fs::remove_file(&saved);
-        return match out {
-            Ok(l) if l.iter().any(|x| x.contains("unchanged")) || after == before => Ok(None),
-            Ok(l) => Err(l
-                .into_iter()
-                .find(|x| x.contains("Error") || x.contains("Warning"))
-                .unwrap_or_else(|| "nothing was written".into())),
-            Err(e) => Err(e),
-        };
-    }
-    Ok(Some((file.to_path_buf(), saved, after)))
+    crate::meta::write_backed(w, file, args, run)
 }
 
 #[cfg(test)]

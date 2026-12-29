@@ -6,6 +6,7 @@
 
 use cs_scan::Format;
 
+pub mod colour;
 mod external;
 pub use external::{ffmpeg_available, set_ffmpeg, video_helper_main};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
@@ -57,7 +58,7 @@ fn limits() -> Limits {
 }
 
 /// Apply EXIF orientation (1 = normal … 8).
-fn orient(img: DynamicImage, o: Option<u16>) -> DynamicImage {
+pub fn orient(img: DynamicImage, o: Option<u16>) -> DynamicImage {
     match o {
         Some(2) => img.fliph(),
         Some(3) => img.rotate180(),
@@ -71,6 +72,13 @@ fn orient(img: DynamicImage, o: Option<u16>) -> DynamicImage {
 }
 
 pub(crate) fn decode_limited<R: io::BufRead + io::Seek>(r: ImageReader<R>) -> Result<DynamicImage, ThumbError> {
+    Ok(decode_with_icc(r)?.0)
+}
+
+/// The picture and its colour profile.
+fn decode_with_icc<R: io::BufRead + io::Seek>(
+    r: ImageReader<R>,
+) -> Result<(DynamicImage, Option<Vec<u8>>), ThumbError> {
     let mut r = r.with_guessed_format()?;
     r.limits(limits());
     let mut dec = r.into_decoder()?;
@@ -79,7 +87,8 @@ pub(crate) fn decode_limited<R: io::BufRead + io::Seek>(r: ImageReader<R>) -> Re
         return Err(ThumbError::Decode(format!("refusing image of {w}x{h} pixels")));
     }
     dec.set_limits(limits())?;
-    Ok(DynamicImage::from_decoder(dec)?)
+    let icc = dec.icc_profile().ok().flatten();
+    Ok((DynamicImage::from_decoder(dec)?, icc))
 }
 
 fn encode_jpeg(img: &DynamicImage) -> Result<Vec<u8>, ThumbError> {
@@ -96,42 +105,60 @@ pub fn make(path: &Path, format: Format, size: u32) -> Result<Vec<u8>, ThumbErro
 
 /// Decode an image safely (size limits, embedded preview for RAW/HEIC),
 /// shrink it so the longest side is at most `max_side`, and turn it upright
-/// (EXIF orientation). Used for thumbnails and for face detection.
+/// (EXIF orientation). Used for thumbnails and for face detection. The colours are sRGB.
 pub fn load(path: &Path, format: Format, max_side: u32) -> Result<DynamicImage, ThumbError> {
+    load_for(path, format, max_side, &colour::Screen::default())
+}
+
+/// Like [`load`], with the colours for that screen.
+pub fn load_for(
+    path: &Path,
+    format: Format,
+    max_side: u32,
+    screen: &colour::Screen,
+) -> Result<DynamicImage, ThumbError> {
+    let (img, icc) = decode(path, format, max_side)?;
+    Ok(colour::convert(img, icc.as_deref(), screen))
+}
+
+fn decode(path: &Path, format: Format, max_side: u32) -> Result<(DynamicImage, Option<Vec<u8>>), ThumbError> {
     let (orientation, embedded) = cs_meta::orientation_and_thumbnail(path, format);
-    let img = match format {
+    let (img, icc) = match format {
         Format::Jpeg | Format::Png | Format::Gif | Format::Bmp | Format::Webp => {
-            decode_limited(ImageReader::new(BufReader::new(std::fs::File::open(path)?)))?
+            decode_with_icc(ImageReader::new(BufReader::new(std::fs::File::open(path)?)))?
         }
         // RAW (TIFF-based) and CR3: the camera's big embedded preview, else the
         // small EXIF thumbnail.
         Format::Tiff | Format::Cr3
             if let Some(j) = cs_meta::raw_preview(path).filter(|j| j.len() > embedded.as_ref().map_or(0, Vec::len)) =>
         {
-            decode_limited(ImageReader::new(Cursor::new(j)))?
+            decode_with_icc(ImageReader::new(Cursor::new(j)))?
         }
         // HEIC: photocraft's pure-Rust decoder (cs-image): full picture, already upright, no FFmpeg needed.
-        Format::Heif if let Ok(img) = cs_image::open(path).and_then(|p| cs_image::preview_rgb8(&p.image, max_side)) => {
-            return Ok(DynamicImage::ImageRgb8(img));
+        Format::Heif
+            if let Ok((img, p)) =
+                cs_image::open(path).and_then(|p| Ok((cs_image::preview_rgb8(&p.image, max_side)?, p.image))) =>
+        {
+            return Ok((DynamicImage::ImageRgb8(img), colour::of_heic(p.icc, p.cicp.map(|c| c.primaries))));
         }
         // HEIC it could not read / AVIF: FFmpeg when it is set up (full picture), else the embedded thumbnail.
         Format::Heif | Format::Avif if external::ffmpeg_available() => match external::preview(path, max_side, false) {
-            Ok(img) => return Ok(img), // FFmpeg already turned it upright
+            Ok(img) => return Ok((img, None)), // FFmpeg already turned it upright
             Err(e) => match embedded {
-                Some(j) => decode_limited(ImageReader::new(Cursor::new(j)))?,
+                Some(j) => decode_with_icc(ImageReader::new(Cursor::new(j)))?,
                 None => return Err(e),
             },
         },
         // RAW without a big preview, or HEIC without FFmpeg: the embedded thumbnail if present.
         Format::Tiff | Format::Heif | Format::Avif | Format::Cr3 => match embedded {
-            Some(j) => decode_limited(ImageReader::new(Cursor::new(j)))?,
+            Some(j) => decode_with_icc(ImageReader::new(Cursor::new(j)))?,
             None => return Err(ThumbError::Unsupported("this RAW/HEIC file (no embedded preview)")),
         },
-        f if f.kind() == cs_model::MediaKind::Video => return external::video(path, max_side),
+        f if f.kind() == cs_model::MediaKind::Video => return Ok((external::video(path, max_side)?, None)),
         _ => return Err(ThumbError::Unsupported("this file type")),
     };
     let img = if img.width().max(img.height()) > max_side { img.thumbnail(max_side, max_side) } else { img };
-    Ok(orient(img, orientation))
+    Ok((orient(img, orientation), icc))
 }
 
 /// Mark a thumbnail as used (its modified time), at most once a day, so trimming

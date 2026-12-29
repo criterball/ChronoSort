@@ -18,7 +18,10 @@ mod gpu;
 mod memory;
 pub mod print;
 mod recycle;
+#[cfg(windows)]
+mod recycle_win;
 mod rename;
+pub mod screens;
 mod space;
 mod volumes;
 mod wallpaper;
@@ -27,9 +30,11 @@ pub use awake::{is_awake, keep_awake};
 pub use child::{ChildGuard, end_with_us, prepare_child};
 pub use gpu::{Gpu, gpus};
 pub use memory::total_ram;
-pub use recycle::{BinStatus, recycle_bin};
+pub use recycle::{BinStatus, bin_size, recycle_bin};
+#[cfg(windows)]
+pub use recycle_win::to_recycle_bin;
 pub use rename::rename_no_replace;
-pub use space::free_space;
+pub use space::{free_space, max_file_size};
 pub use volumes::{KnownFolder, Volume, VolumeKind, known_folders, volumes};
 pub use wallpaper::{WallStyle, current_wallpaper, set_wallpaper};
 

@@ -43,8 +43,9 @@ pub enum Status {
 
 struct BirthCheck {
     models: cs_faces::FaceModels,
-    names: Vec<(String, i16)>,
-    samples: Vec<Vec<Vec<f32>>>,
+    /// Everyone named, also without a birth year: a face that could be either of two people counts for neither.
+    known: Vec<cs_db::KnownPerson>,
+    born: std::collections::HashMap<i64, i16>,
 }
 
 fn birth_check(data: &Path) -> Option<BirthCheck> {
@@ -54,15 +55,12 @@ fn birth_check(data: &Path) -> Option<BirthCheck> {
     if born.is_empty() {
         return None;
     }
-    let (mut names, mut samples) = (vec![], vec![]);
-    for (id, name, s) in db.all_samples().ok()? {
-        if let Some(&y) = born.get(&id) {
-            names.push((name, y));
-            samples.push(s);
-        }
+    let known = db.all_samples().ok()?;
+    if !known.iter().any(|k| born.contains_key(&k.0)) {
+        return None;
     }
     let models = crate::people::load_models(data).ok()?;
-    (!names.is_empty()).then_some(BirthCheck { models, names, samples })
+    Some(BirthCheck { models, known, born })
 }
 
 impl BirthCheck {
@@ -71,11 +69,12 @@ impl BirthCheck {
         let mut out: Vec<PresentPerson> = vec![];
         for f in faces.iter().filter(|f| f.bbox[2].min(f.bbox[3]) >= cs_faces::folder::MIN_FACE_PX) {
             let Ok(e) = self.models.embed(img, f) else { continue };
-            if let Some((i, s)) = cs_faces::identify(&e, &self.samples)
-                && s >= SURE
-                && !out.iter().any(|p| p.name == self.names[i].0)
+            if let Some(i) = crate::people::clearly(&e, &self.known, SURE)
+                && let (id, name, _) = &self.known[i]
+                && let Some(&born) = self.born.get(id)
+                && !out.iter().any(|p| p.name == *name)
             {
-                out.push(PresentPerson { name: self.names[i].0.clone(), born: self.names[i].1 });
+                out.push(PresentPerson { name: name.clone(), born });
             }
         }
         out

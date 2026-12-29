@@ -164,7 +164,7 @@ pub fn draw_pages(files: &[PathBuf], o: &PrintOpts, dpi: f32, caption: CaptionFn
         .iter()
         .map(|p| {
             let photo = crate::open_any(p)?;
-            cs_image::preview_rgb8(&photo.image, 3600)
+            crate::srgb(&photo.image, 3600)
         })
         .collect::<Res<_>>()?;
     let sizes: Vec<(u32, u32)> = photos.iter().map(|p| p.dimensions()).collect();

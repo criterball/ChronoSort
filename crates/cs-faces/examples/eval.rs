@@ -5,7 +5,8 @@
 //! person). Prints same-person / different-person similarity statistics and
 //! the error rates at the SAME_PERSON threshold. With OUT_DIR, writes the
 //! aligned 112×112 crops so alignment can be checked by eye.
-use cs_faces::{CLUSTER, FaceModels, MIN_SCORE, SAME_PERSON, cluster, similarity};
+use cs_faces::group::{ASK, Clue, JOIN, group};
+use cs_faces::{FaceModels, MIN_SCORE, SAME_PERSON, similarity};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -147,11 +148,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Clustering over every face (labelled + faces from group photos).
     let embs: Vec<Vec<f32>> = all.iter().map(|x| x.1.clone()).collect();
-    let groups = cluster(&embs, CLUSTER);
+    let clues: Vec<Clue> = (0..embs.len()).map(|photo| Clue { photo, who: None }).collect();
+    let groups = group(&embs, &clues, JOIN, ASK).groups;
     let (mut pure, mut labelled_groups) = (0, 0);
     println!(
         "
-clustering {} faces at {CLUSTER}: {} groups",
+clustering {} faces at {JOIN}: {} groups",
         embs.len(),
         groups.len()
     );

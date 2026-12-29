@@ -15,7 +15,7 @@ Each phase ends with a release that works and is safe. AI is never needed for th
 - Plan: layouts (`YYYY`, `YYYY\YYYY-MM`), naming templates (keep / `YYYY-MM-DD_HH-MM-SS` / custom), collision handling.
 - Safe exec: copy/move, verification, timestamps, journal, resume, undo.
 - Exact-duplicate detection.
-- Tauri UI: setup, review grid, dry run, run, report.
+- UI: setup, review grid, dry run, run, report.
 - **Done when:** 100% of the test set lands where expected; a killed run resumes cleanly; undo restores everything; source hashes never change.
 
 ## Phase 2 — Faces

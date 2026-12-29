@@ -1,4 +1,4 @@
-//! Model downloads: the only network code in ChronoSort.
+//! Downloads of models, helper programs and street maps: the only network code in ChronoSort.
 //!
 //! Rules (see docs/THIRD_PARTY_POLICY.md and the privacy rule in README):
 //! * Only HTTPS, only allow-listed hosts (Hugging Face and its CDN), for every
@@ -7,6 +7,8 @@
 //!   generic User-Agent, plus a Range header when resuming.
 //! * Bytes go to `<file>.part`; the exact size and SHA-256 must match before
 //!   the file is renamed into place. A mismatch deletes the part file.
+//! * Street maps come from one more host, Geofabrik (OpenStreetMap extracts). They change every day, so there is no
+//!   fixed checksum: the size must match, and every block in the file has its own checksum.
 //! * Cancelling keeps the part file so the next attempt resumes.
 
 use sha2::{Digest, Sha256};
@@ -175,7 +177,7 @@ pub fn fetch(
     }
 
     if have < bytes {
-        download_into(&agent(), url, &mut file, have, bytes, progress, cancel)?;
+        download_into(&agent(), url, &mut file, have, bytes, allowed_redirect, progress, cancel)?;
     }
     file.sync_all()?;
     let got = file.metadata()?.len();
@@ -192,12 +194,86 @@ pub fn fetch(
     Ok(())
 }
 
+/// Street maps: OpenStreetMap extracts of whole regions.
+const MAP_LIST: &str = "https://download.geofabrik.de/index-v1-nogeom.json";
+fn allowed_map(url: &str) -> bool {
+    host_of(url) == Some("download.geofabrik.de")
+}
+
+/// The list of regions there are maps for (JSON).
+pub fn map_list() -> Result<Vec<u8>, DlError> {
+    let resp = agent().get(MAP_LIST).call().map_err(|e| DlError::Http(e.to_string()))?;
+    if resp.status().as_u16() != 200 {
+        return Err(DlError::Http(format!("server answered {}", resp.status().as_u16())));
+    }
+    let mut b = Vec::new();
+    resp.into_body().into_reader().take(32 << 20).read_to_end(&mut b)?;
+    Ok(b)
+}
+
+/// Where the newest map of a region really is, and its size.
+pub fn map_size(url: &str) -> Result<(String, u64), DlError> {
+    let mut url = url.to_string();
+    for _ in 0..MAX_HOPS {
+        if !allowed_map(&url) {
+            return Err(DlError::NotAllowed(host_of(&url).unwrap_or("?").to_string()));
+        }
+        let resp = agent().head(&url).call().map_err(|e| DlError::Http(e.to_string()))?;
+        let get = |n: &str| resp.headers().get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+        match resp.status().as_u16() {
+            300..400 => url = get("location").ok_or_else(|| DlError::Http("redirect without a target".into()))?,
+            200 => {
+                let n = get("content-length").and_then(|v| v.parse().ok());
+                return Ok((url, n.ok_or_else(|| DlError::Http("the server did not tell the size".into()))?));
+            }
+            s => return Err(DlError::Http(format!("server answered {s}"))),
+        }
+    }
+    Err(DlError::Http("too many redirects".into()))
+}
+
+/// Download a map found with [`map_size`]. A stopped download goes on where it was.
+pub fn fetch_map(
+    url: &str,
+    dest: &Path,
+    bytes: u64,
+    progress: &dyn Fn(u64, u64),
+    cancel: &AtomicBool,
+) -> Result<(), DlError> {
+    if !allowed_map(url) {
+        return Err(DlError::NotAllowed(url.into()));
+    }
+    if let Some(d) = dest.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let part = part_path(dest);
+    let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&part)?;
+    let mut have = file.metadata()?.len();
+    if have > bytes {
+        file.set_len(0)?;
+        have = 0;
+    }
+    if have < bytes {
+        download_into(&agent(), url, &mut file, have, bytes, allowed_map, progress, cancel)?;
+    }
+    let got = file.metadata()?.len();
+    drop(file);
+    if got != bytes {
+        let _ = std::fs::remove_file(&part);
+        return Err(DlError::Size { expected: bytes, got });
+    }
+    std::fs::rename(&part, dest)?;
+    Ok(())
+}
+
+#[expect(clippy::too_many_arguments, reason = "one caller for models, one for maps")]
 fn download_into(
     agent: &ureq::Agent,
     url: &str,
     file: &mut File,
     mut have: u64,
     bytes: u64,
+    allowed: fn(&str) -> bool,
     progress: &dyn Fn(u64, u64),
     cancel: &AtomicBool,
 ) -> Result<(), DlError> {
@@ -216,7 +292,7 @@ fn download_into(
                     .get("location")
                     .and_then(|v| v.to_str().ok())
                     .ok_or_else(|| DlError::Http("redirect without a target".into()))?;
-                if !allowed_redirect(loc) {
+                if !allowed(loc) {
                     return Err(DlError::NotAllowed(host_of(loc).unwrap_or("?").to_string()));
                 }
                 url = loc.to_string();
@@ -384,6 +460,11 @@ mod tests {
         assert!(!allowed_url("https://github.com/ggml-org/llama.cpp/archive/main.zip"));
         assert!(allowed_redirect("https://release-assets.githubusercontent.com/github-production-release-asset/1/2"));
         assert!(!allowed_redirect("https://evil.githubusercontent.com/x"));
+        assert!(allowed_map("https://download.geofabrik.de/europe/monaco-latest.osm.pbf"));
+        assert!(
+            !allowed_map("https://download.geofabrik.de.evil.com/x") && !allowed_map("http://download.geofabrik.de/x")
+        );
+        assert!(!allowed_url("https://download.geofabrik.de/x"), "models never come from there");
     }
 
     #[test]

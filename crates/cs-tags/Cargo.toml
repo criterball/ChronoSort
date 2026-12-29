@@ -1,0 +1,11 @@
+[package]
+name = "cs-tags"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read and change the information inside JPEG, PNG and WebP photos (EXIF, XMP, IPTC, comment), without touching the picture."
+
+[dependencies]
+
+[lints]
+workspace = true

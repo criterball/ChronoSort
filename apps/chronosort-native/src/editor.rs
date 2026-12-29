@@ -527,7 +527,7 @@ impl Editor {
             ui.add_space(4.0);
         };
         let hint = |ui: &mut egui::Ui, t: &str| {
-            ui.label(RichText::new(t).size(13.0).color(colors::MUTED));
+            ui.label(RichText::new(t).size(13.0).color(colors::muted()));
         };
         let lossless_ok = self.can_crop_losslessly();
         let mut action: Option<Act> = None;
@@ -642,7 +642,7 @@ impl Editor {
                             let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::click());
                             ui.painter().rect_filled(r, 3.0, Color32::from_rgb(c[0], c[1], c[2]));
                             if *color == c {
-                                ui.painter().rect_stroke(r, 3.0, Stroke::new(2.0, colors::ACCENT), StrokeKind::Outside);
+                                ui.painter().rect_stroke(r, 3.0, Stroke::new(2.0, colors::accent()), StrokeKind::Outside);
                             }
                             if resp.clicked() {
                                 *color = c;
@@ -692,7 +692,7 @@ impl Editor {
                         if c.section != section {
                             section = c.section;
                             ui.add_space(6.0);
-                            ui.label(RichText::new(section.to_uppercase()).font(bold(12.0)).color(colors::MUTED));
+                            ui.label(RichText::new(section.to_uppercase()).font(bold(12.0)).color(colors::muted()));
                         }
                         let mut x = v.get(c.key).and_then(|x| x.as_f64()).unwrap_or(c.default);
                         let r = ui.add(egui::Slider::new(&mut x, c.min..=c.max).step_by(c.step).text(c.label));
@@ -730,7 +730,7 @@ impl Editor {
                         ui.add(egui::Slider::new(quality, 50..=100).text("Quality"));
                     }
                     if lossless {
-                        ui.label(RichText::new("Only turned, flipped or given a print size: saved without any quality loss.").color(colors::GREEN));
+                        ui.label(RichText::new("Only turned, flipped or given a print size: saved without any quality loss.").color(colors::green()));
                     }
                     buttons(ui, "Save", &mut action, Act::Save);
                 }
@@ -791,7 +791,7 @@ impl Editor {
                                 if ui.add_enabled(!rt.marks.is_empty(), egui::Button::new("Clear")).clicked() {
                                     rt.marks.clear();
                                 }
-                                let put = egui::Button::new(RichText::new("Put on the picture").color(Color32::WHITE)).fill(colors::ACCENT);
+                                let put = egui::Button::new(RichText::new("Put on the picture").color(colors::on_accent())).fill(colors::accent());
                                 if ui.add_enabled(!rt.marks.is_empty(), put).clicked() {
                                     action = Some(Act::Draw);
                                 }
@@ -799,10 +799,10 @@ impl Editor {
                         }
                     }
                     if !rt.hint.is_empty() {
-                        ui.label(RichText::new(&rt.hint).color(colors::RED));
+                        ui.label(RichText::new(&rt.hint).color(colors::red_text()));
                     }
                     hint(ui, "Each change can be taken back with Ctrl+Z.");
-                    if ui.add(egui::Button::new(RichText::new("Done").color(Color32::WHITE)).fill(colors::ACCENT)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Done").color(colors::on_accent())).fill(colors::accent())).clicked() {
                         action = Some(if rt.marks.is_empty() { Act::Cancel } else { Act::DrawDone });
                     }
                 }
@@ -810,7 +810,7 @@ impl Editor {
                     head(ui, "Frame and watermark");
                     use cs_adjust::effects::Frame;
                     let before = (fx.effects, fx.text.clone(), fx.bold, fx.text_color, fx.outline, fx.logo.clone());
-                    ui.label(RichText::new("FRAME").font(bold(12.0)).color(colors::MUTED));
+                    ui.label(RichText::new("FRAME").font(bold(12.0)).color(colors::muted()));
                     egui::ComboBox::from_label("Frame").selected_text(frame_name(fx.effects.frame)).show_ui(ui, |ui| {
                         for f in [Frame::None, Frame::Border, Frame::Matte, Frame::Instant, Frame::Rounded, Frame::Shadow, Frame::Vignette] {
                             ui.selectable_value(&mut fx.effects.frame, f, frame_name(f));
@@ -834,7 +834,7 @@ impl Editor {
                         }
                     }
                     ui.add_space(8.0);
-                    ui.label(RichText::new("WATERMARK").font(bold(12.0)).color(colors::MUTED));
+                    ui.label(RichText::new("WATERMARK").font(bold(12.0)).color(colors::muted()));
                     ui.checkbox(&mut fx.effects.watermark.on, "Put a watermark on the photo");
                     if fx.effects.watermark.on {
                         ui.horizontal(|ui| {
@@ -894,7 +894,7 @@ impl Editor {
                             fx.text.clear();
                             action = Some(Act::EffectsNow);
                         }
-                        if ui.add(egui::Button::new(RichText::new("Done").color(Color32::WHITE)).fill(colors::ACCENT)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Done").color(colors::on_accent())).fill(colors::accent())).clicked() {
                             action = Some(Act::Cancel);
                         }
                     });
@@ -1230,7 +1230,7 @@ fn frame_name(f: cs_adjust::effects::Frame) -> &'static str {
 fn swatch(ui: &mut egui::Ui, target: &mut [u8; 3], c: [u8; 3]) {
     let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::click());
     ui.painter().rect_filled(r, 3.0, Color32::from_rgb(c[0], c[1], c[2]));
-    let ring = if *target == c { Stroke::new(2.0, colors::ACCENT) } else { Stroke::new(1.0, Color32::from_gray(90)) };
+    let ring = if *target == c { Stroke::new(2.0, colors::accent()) } else { Stroke::new(1.0, Color32::from_gray(90)) };
     ui.painter().rect_stroke(r, 3.0, ring, StrokeKind::Outside);
     if resp.clicked() {
         *target = c;
@@ -1261,7 +1261,7 @@ fn buttons(ui: &mut egui::Ui, main: &str, out: &mut Option<Act>, act: Act) {
         if ui.button("Cancel").clicked() {
             *out = Some(Act::Cancel);
         }
-        if ui.add(egui::Button::new(RichText::new(main).color(Color32::WHITE)).fill(colors::ACCENT)).clicked() {
+        if ui.add(egui::Button::new(RichText::new(main).color(colors::on_accent())).fill(colors::accent())).clicked() {
             *out = Some(act);
         }
     });

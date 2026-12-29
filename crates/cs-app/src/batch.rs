@@ -544,6 +544,7 @@ pub fn rename(files: &[PathBuf], opts: &RenameOpts, progress: impl Fn(Progress))
         let _guard = guard;
         let (rep, done) = do_rename(&files, opts, progress)?;
         if !done.is_empty() {
+            crate::tagmove::note_all(&done);
             let names = rep.renamed + rep.sidecars;
             fileops::push(Op {
                 label: format!("Rename {} files", rep.renamed),

@@ -13,7 +13,7 @@ License: **GPL-3.0-or-later**. Anyone who distributes it, or a modified version,
 3. **Log before acting.** Every action is written to SQLite *before* it runs and marked done *after* it is verified. A crash or power cut can always be resumed or undone.
 4. **Verify everything.** The hash computed while reading the source must equal the hash from re-reading the destination. The timestamps on the copy are read back and compared.
 5. **Explain every decision.** Each date comes with its evidence and a confidence score, shown in the UI ("EXIF DateTimeOriginal; folder agrees").
-6. **Fully offline.** No network code in the app. The Tauri content-security policy blocks remote loads. AI helpers listen only on `127.0.0.1` with a random port and a random API key.
+6. **Fully offline.** Photos never leave the PC. The only downloads are AI parts, when the user asks for them. AI helpers listen only on `127.0.0.1` with a random port and a random API key.
 7. **Dry run first.** A plan is always built and shown before anything is written.
 8. **Portable from day one.** All OS-specific code lives in one crate (`cs-platform`).
 
@@ -50,7 +50,7 @@ ChronoSort/
 │  └─ cs-geo        [phase 4] offline geocoding, GPS bulk assign, GPX import
 ├─ apps/
 │  ├─ chronosort-cli   headless runner (testing, scripting, power users)
-│  └─ chronosort-app   Tauri 2 shell + ui/ (Svelte + TypeScript)
+│  └─ chronosort-native   the desktop app (Rust, egui): no browser engine
 ├─ testdata/        synthetic edge-case photo set + generator
 ├─ third_party/     review notes for every reused project (see THIRD_PARTY_POLICY.md)
 └─ docs/
@@ -149,9 +149,8 @@ Image and video files are **untrusted input**. Malformed files are a classic rou
 - `cargo deny` checks licenses and duplicate dependencies. `cargo audit` checks the RustSec advisories, run offline against a vendored DB snapshot.
 - `Cargo.lock` is committed. Dependencies are pinned and reviewed before upgrades.
 - The app never needs admin or root rights.
-- Tauri: strict CSP and a minimal allowlist of capabilities. The UI cannot touch the filesystem directly; it can only call typed Rust commands.
 
-## 9. UI (Tauri 2 + Svelte)
+## 9. UI (native, egui)
 
 Screens:
 1. **Setup:** source, destination, copy/move, naming (keep by default, clashes get `_1`; or date/time or a template, with a live preview), hardware tier. Layout is plain year folders; if the source has month folders the user is asked: keep `YYYY/<month>/` or flatten.
@@ -162,4 +161,4 @@ Screens:
 6. **Report:** a summary, with an undo button.
 7. Later: **People** (name face clusters) and **Places** (offline map).
 
-Light and dark themes. The design should feel calm and minimal, borrowing from Immich and Apple Photos.
+Six colour choices (Settings), photos always large on dark. The design should feel calm and minimal, borrowing from Immich and Apple Photos.

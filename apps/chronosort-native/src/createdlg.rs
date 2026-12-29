@@ -162,7 +162,7 @@ impl CreateDlg {
             });
             ui.separator();
             let hint = |ui: &mut egui::Ui, t: &str| {
-                ui.label(RichText::new(t).size(13.0).color(colors::MUTED));
+                ui.label(RichText::new(t).size(13.0).color(colors::muted()));
             };
             let idx = self.tab as usize;
             ui.horizontal(|ui| {
@@ -223,7 +223,7 @@ impl CreateDlg {
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
                         ui.painter().rect_filled(r, 3.0, Color32::from_rgb(c[0], c[1], c[2]));
                         if self.bg == c {
-                            ui.painter().rect_stroke(r, 3.0, egui::Stroke::new(2.0, colors::ACCENT), egui::StrokeKind::Outside);
+                            ui.painter().rect_stroke(r, 3.0, egui::Stroke::new(2.0, colors::accent()), egui::StrokeKind::Outside);
                         }
                         if resp.clicked() {
                             self.bg = c;
@@ -235,15 +235,14 @@ impl CreateDlg {
                 });
             }
             if let Some(e) = &self.error {
-                ui.colored_label(colors::RED, e);
+                ui.colored_label(colors::red_text(), e);
             }
             if busy {
                 let p = self.progress.lock().map(|p| p.clone()).unwrap_or_default();
-                let f = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0.0 };
-                ui.add(egui::ProgressBar::new(f).show_percentage().text(format!("{} of {} · {}", p.done, p.total, p.name)));
+                crate::work::strip(ui, "create", &crate::work::Job { tone: crate::work::Tone::Browse, title: "", note: &p.name, done: p.done as u64, total: p.total as u64, unit: "files" });
             }
             if let Some(r) = &self.result {
-                ui.label(RichText::new(r).color(colors::GREEN));
+                ui.label(RichText::new(r).color(colors::green()));
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -253,7 +252,7 @@ impl CreateDlg {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let none = if self.tab == Tab::Zip { self.files.is_empty() } else { self.media.is_empty() };
                     if self.result.is_none()
-                        && ui.add_enabled(!busy && !none, egui::Button::new(RichText::new("Make it").color(Color32::WHITE)).fill(colors::ACCENT)).clicked()
+                        && ui.add_enabled(!busy && !none, egui::Button::new(RichText::new("Make it").color(colors::on_accent())).fill(colors::accent())).clicked()
                     {
                         self.run(ctx);
                     }

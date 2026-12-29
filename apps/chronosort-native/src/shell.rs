@@ -3,7 +3,7 @@
 //! the keys that work everywhere, and the question before closing while a job or a download still runs.
 //!
 //! Keys: Esc back to the File browser · Ctrl+B browser · Ctrl+T Tools · Ctrl+1 Sort into years · Ctrl+2
-//! Duplicates · Ctrl+3 People · Ctrl+4 Places · Ctrl+, Settings · F1 Help · Ctrl+Q exit.
+//! Duplicates · Ctrl+3 People · Ctrl+4 Places · Ctrl+5 Picture of the screen · Ctrl+, Settings · F1 Help · Ctrl+Q exit.
 
 use crate::{App, bold, colors, icons};
 use egui::{Color32, Key, RichText};
@@ -17,6 +17,7 @@ pub enum Screen {
     Dups,
     People,
     Places,
+    Capture,
     Settings,
     Help,
 }
@@ -30,6 +31,7 @@ impl Screen {
             Screen::Dups => "Find duplicates",
             Screen::People => "People",
             Screen::Places => "Add a place",
+            Screen::Capture => "Picture of the screen",
             Screen::Settings => "Settings",
             Screen::Help => "Help",
         }
@@ -65,6 +67,7 @@ impl App {
             || self.ask.busy()
             || self.usb.busy()
             || self.settings_scr.busy()
+            || self.streets.busy()
             || self.migrate.busy();
         job.then(|| {
             "A job is still running. If you exit now it stops part-way; your originals stay safe and the next \
@@ -106,6 +109,8 @@ impl App {
             to = Some(Screen::People);
         } else if cmd(Key::Num4) {
             to = Some(Screen::Places);
+        } else if cmd(Key::Num5) {
+            to = Some(Screen::Capture);
         } else if p(Key::Escape).is_some_and(|m| m.is_none())
             && self.screen != Screen::Browse
             && !ctx.text_edit_focused()
@@ -190,35 +195,45 @@ impl App {
 
     /// The header of every screen except the File browser.
     pub fn header(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("screen-header").frame(egui::Frame::new().fill(colors::PANEL).inner_margin(8.0)).show(
+        crate::work::keep(&self.ctx, |t| {
+            use crate::work::Tone;
+            let s = match t {
+                Tone::Sort => Screen::Sort,
+                Tone::Dups => Screen::Dups,
+                Tone::People => Screen::People,
+                _ => Screen::Places,
+            };
+            self.work_of(s).is_some()
+        });
+        egui::Panel::top("screen-header").frame(egui::Frame::new().fill(colors::panel()).inner_margin(8.0)).show(
             ui,
             |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let brand = egui::Button::new(
-                        RichText::new(format!("{}  ChronoSort", icons::CLOCK)).font(bold(17.0)).color(colors::TEXT),
+                        RichText::new(format!("{}  ChronoSort", icons::CLOCK)).font(bold(17.0)).color(colors::text()),
                     )
                     .frame(false);
                     if ui.add(brand).on_hover_text("Browse files (Esc)").clicked() {
                         self.go(Screen::Browse);
                     }
                     ui.separator();
-                    ui.label(RichText::new(self.screen.title()).color(colors::MUTED).size(16.0));
+                    ui.label(RichText::new(self.screen.title()).color(colors::muted()).size(16.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         self.nav_buttons(ui);
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new(format!("{}  Photos stay on this PC", icons::LOCK)).color(colors::GREEN),
+                            RichText::new(format!("{}  Photos stay on this PC", icons::LOCK)).color(colors::green()),
                         )
                         .on_hover_text(
                             "Your photos and videos never leave this PC, and the AI runs on this PC. The \
-                                 internet is only used if you choose to download an AI model.",
+                                 internet is only used if you choose to download an AI model or a street map.",
                         );
                         if let Some(t) = self.ai.chip_text() {
                             ui.add_space(8.0);
                             if ui
                                 .add(
-                                    egui::Button::new(RichText::new(self.ai.chip_short()).color(colors::AMBER))
+                                    egui::Button::new(RichText::new(self.ai.chip_short()).color(colors::amber()))
                                         .frame(false),
                                 )
                                 .on_hover_text(format!("{t}. Click to see it in Settings."))
@@ -228,8 +243,22 @@ impl App {
                             }
                         } else if self.running_work().is_some() {
                             ui.add_space(8.0);
-                            ui.spinner();
-                            ui.label(RichText::new("Working…").color(colors::AMBER));
+                            // Click: to the tool that is at work.
+                            let s = [Screen::Sort, Screen::Dups, Screen::People, Screen::Places]
+                                .into_iter()
+                                .find_map(|s| self.work_of(s).map(|w| (s, w)));
+                            let text = match s {
+                                Some((s, Some(f))) => format!("{}: {:.0}%", s.title(), (f * 100.0).floor()),
+                                Some((s, None)) => format!("{} …", s.title()),
+                                None => "Working …".into(),
+                            };
+                            let b = egui::Button::new(RichText::new(text).color(colors::amber())).frame(false);
+                            if ui.add(b).clicked()
+                                && let Some((s, _)) = s
+                            {
+                                self.go(s);
+                            }
+                            crate::work::wait(ui, crate::work::Tone::Dups, "");
                         }
                     });
                 });
@@ -240,7 +269,7 @@ impl App {
     /// Draw the shown screen (everything but the File browser).
     pub fn screen_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.header(ui);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(colors::BG).inner_margin(0.0)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(colors::bg()).inner_margin(0.0)).show(ui, |ui| {
             match self.screen {
                 Screen::Browse => {}
                 Screen::Tools => crate::home::show(self, ui),
@@ -248,11 +277,29 @@ impl App {
                 Screen::Dups => crate::dups::show(self, ui),
                 Screen::People => crate::people::show(self, ui),
                 Screen::Places => crate::placescr::show(self, ui),
+                Screen::Capture => crate::capturescr::show(self, ui),
                 Screen::Settings => crate::settingscr::show(self, ui),
                 Screen::Help => crate::help::show(self, ui),
             }
         });
         let _ = ctx;
+    }
+
+    /// The tool is at work now, and how far it is (if that is known).
+    pub fn work_of(&self, s: Screen) -> Option<Option<f32>> {
+        match s {
+            Screen::Sort => self.sortflow.work(),
+            Screen::Dups => self.dups.work(),
+            Screen::People => self.people.work(),
+            Screen::Places => self.placescr.work(),
+            Screen::Settings => (self.ai.downloading().is_some()
+                || self.usb.busy()
+                || self.settings_scr.busy()
+                || self.streets.busy()
+                || self.migrate.busy())
+            .then_some(None),
+            _ => None,
+        }
     }
 
     /// The tool has unfinished work (Home shows "Continue where you left off").
@@ -280,7 +327,11 @@ impl App {
 
     /// A screen-own popup (a confirmation) that Esc should close instead of leaving the screen.
     fn screen_has_popup(&self) -> bool {
-        self.sortflow.popup() || self.dups.popup() || self.people.popup() || self.placescr.popup()
+        self.sortflow.popup()
+            || self.dups.popup()
+            || self.people.popup()
+            || self.placescr.popup()
+            || self.capture.popup()
     }
 
     fn on_screen_shown(&mut self, s: Screen) {
@@ -319,8 +370,8 @@ pub fn page(ui: &mut egui::Ui, id: &str, max: f32, add: impl FnOnce(&mut egui::U
 /// A card: a rounded box in the panel colour.
 pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(colors::PANEL)
-        .stroke(egui::Stroke::new(1.0, colors::CELL_HOVER))
+        .fill(colors::panel())
+        .stroke(egui::Stroke::new(1.0, colors::cell_hover()))
         .corner_radius(10.0)
         .inner_margin(16.0)
         .show(ui, |ui| {
@@ -332,8 +383,8 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 
 /// The main "go on" button of a screen (accent colour; Ctrl+Enter presses it).
 pub fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
-    let b = egui::Button::new(RichText::new(format!("  {text}  ")).font(bold(16.0)).color(Color32::WHITE))
-        .fill(colors::ACCENT)
+    let b = egui::Button::new(RichText::new(format!("  {text}  ")).font(bold(16.0)).color(colors::on_accent()))
+        .fill(colors::accent())
         .min_size(egui::vec2(0.0, 34.0));
     let r = ui.add_enabled(enabled, b);
     let ctrl_enter = enabled && ui.input(|i| crate::pressed(i, Key::Enter).is_some_and(|m| m.command));
@@ -374,8 +425,8 @@ pub fn folder_row(ui: &mut egui::Ui, id: &str, path: &mut String, title: &str) -
 
 /// An accent-coloured button that is not the screen's main one (Ctrl+Enter does not press it).
 pub fn accent(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
-    let b = egui::Button::new(RichText::new(format!("  {text}  ")).font(bold(15.0)).color(Color32::WHITE))
-        .fill(colors::ACCENT);
+    let b = egui::Button::new(RichText::new(format!("  {text}  ")).font(bold(15.0)).color(colors::on_accent()))
+        .fill(colors::accent());
     ui.add_enabled(enabled, b).clicked()
 }
 
@@ -400,7 +451,7 @@ pub fn stat(ui: &mut egui::Ui, w: f32, n: &str, what: &str, note: &str, colour: 
             ui.label(RichText::new(n).font(bold(28.0)).color(colour));
             ui.label(what);
             if !note.is_empty() {
-                ui.label(RichText::new(note).color(colors::MUTED).small());
+                ui.label(RichText::new(note).color(colors::muted()).small());
             }
         });
     });

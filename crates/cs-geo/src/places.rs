@@ -125,6 +125,7 @@ pub struct Places {
     keys: Vec<(String, String)>,
     /// Folded region name per place.
     region_keys: Vec<String>,
+    grid: crate::near::Grid,
 }
 
 impl Places {
@@ -134,7 +135,8 @@ impl Places {
             .map(|p| (fold(&p.city), fold(&format!("{} {} {}", p.region, p.country, p.country_code))))
             .collect();
         let region_keys = all.iter().map(|p| fold(&p.region)).collect();
-        Places { all, keys, region_keys }
+        let grid = crate::near::Grid::new(&all);
+        Places { all, keys, region_keys, grid }
     }
 
     pub fn len(&self) -> usize {
@@ -143,6 +145,37 @@ impl Places {
 
     pub fn is_empty(&self) -> bool {
         self.all.is_empty()
+    }
+
+    /// The names for a map position (see [`crate::near`]); `None` far from everywhere.
+    pub fn names_at(&self, lat: f64, lon: f64) -> Option<crate::near::Names> {
+        self.grid.names(&self.all, lat, lon)
+    }
+
+    /// The biggest `n` towns in this part of the world, biggest first.
+    pub fn biggest_in(&self, lat: (f64, f64), lon: (f64, f64), n: usize) -> Vec<&Place> {
+        let mut v: Vec<&Place> = self
+            .grid
+            .in_box(lat, lon)
+            .map(|i| &self.all[i as usize])
+            .filter(|p| p.lat >= lat.0 && p.lat <= lat.1 && p.lon >= lon.0 && p.lon <= lon.1)
+            .collect();
+        v.sort_by(|a, b| b.population.cmp(&a.population).then(a.city.cmp(&b.city)));
+        v.truncate(n);
+        v
+    }
+
+    /// The nearest town to a point, not more than about `deg` degrees away.
+    pub fn nearest(&self, lat: f64, lon: f64, deg: f64) -> Option<&Place> {
+        let dx = deg / lat.to_radians().cos().max(0.05);
+        let b = |x: f64| x.clamp(-180.0, 180.0);
+        self.grid
+            .in_box((lat - deg, lat + deg), (b(lon - dx), b(lon + dx)))
+            .map(|i| &self.all[i as usize])
+            .map(|p| (crate::near::km(lat, lon, p.lat, p.lon), p))
+            .filter(|x| x.0 <= deg * 111.2)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|x| x.1)
     }
 
     /// Up to `n` places for what the user typed: "paris", "paris france",
@@ -276,5 +309,15 @@ Broken,Row\n";
         assert_eq!((fr.name.as_str(), fr.code.as_str()), ("France", "FR"));
         let us = &p.countries("united s", 5)[0];
         assert!(us.lon < -74.0 && us.lon > -95.6, "weighted middle lies between the towns: {}", us.lon);
+    }
+
+    #[test]
+    fn the_built_in_list() {
+        let t = std::time::Instant::now();
+        let p = Places::new(parse_listgeo(&crate::town_list().unwrap()));
+        eprintln!("towns ready after {:?}", t.elapsed());
+        assert_eq!(p.search("Adelaide", 1)[0].country_code, "AU");
+        assert_eq!(p.names_at(-34.92, 138.6).unwrap().city, "Adelaide");
+        assert!(p.search("Zürich", 3).iter().any(|x| x.country_code == "CH"));
     }
 }

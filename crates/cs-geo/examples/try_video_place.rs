@@ -28,12 +28,12 @@ fn main() {
     };
     let none = Default::default();
     let town = cs_geo::Target::City { place: places.search(&a[2], 1)[0].clone() };
-    let r = cs_geo::apply(et, folder, &jobs, &town, "v-1", &|_, _| {}, &none).unwrap();
+    let r = cs_geo::apply(Some(et.to_path_buf()), folder, &jobs, &town, "v-1", &|_, _| {}, &none).unwrap();
     println!("town {:?}: {} changed, failed {:?}", town.label(), r.changed, r.failed);
     read("after town");
     let g = places.regions("tuscany", 1).remove(0);
     let region = cs_geo::Target::Region { name: g.name, country: g.country, code: g.code };
-    let r = cs_geo::apply(et, folder, &jobs, &region, "v-2", &|_, _| {}, &none).unwrap();
+    let r = cs_geo::apply(Some(et.to_path_buf()), folder, &jobs, &region, "v-2", &|_, _| {}, &none).unwrap();
     println!("area: {} changed, failed {:?}", r.changed, r.failed);
     read("after area");
     println!("(check the tagged copies still play/decode now, then press Enter to undo)");

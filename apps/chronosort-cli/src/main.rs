@@ -26,9 +26,12 @@ enum Cmd {
     Faces {
         /// Folder with photos.
         source: PathBuf,
-        /// Folder with the face models (default: the app's downloaded faces pack).
+        /// Folder with the face models (default: the one in ChronoSortData next to this program).
         #[arg(long)]
         models: Option<PathBuf>,
+        /// There are young children (under 6) in the photos: group more strictly.
+        #[arg(long)]
+        young: bool,
         /// Write each group's aligned face crops into DIR/person_NN/ to check by eye.
         #[arg(long)]
         crops: Option<PathBuf>,
@@ -244,7 +247,7 @@ fn main() -> Result<()> {
             println!("  free space         : {:.1} GiB at {}", free as f64 / (1u64 << 30) as f64, p.display());
             println!("  db schema version  : {}", db.schema_version()?);
         }
-        Cmd::Faces { source, models, crops, json } => faces_cmd(&source, models, crops, json)?,
+        Cmd::Faces { source, models, young, crops, json } => faces_cmd(&source, models, young, crops, json)?,
         Cmd::Testgen { out } => {
             let m = cs_testgen::generate(&out).with_context(|| format!("generating into {}", out.display()))?;
             let count = |r| m.entries.iter().filter(|e| e.route == r).count();
@@ -305,6 +308,10 @@ fn main() -> Result<()> {
             if plan.files.is_empty() {
                 println!("\nNothing to do.");
                 return Ok(());
+            }
+            let bytes = plan.files.iter().map(|f| f.size).sum();
+            if let Some(why) = cs_exec::move_problem(&args.source, bytes).filter(|_| move_files) {
+                bail!("{why}");
             }
             let mode = if move_files { cs_model::TransferMode::Move } else { cs_model::TransferMode::Copy };
             let verb = if move_files { "MOVE (originals go to the trash after a verified copy)" } else { "COPY" };
@@ -380,25 +387,21 @@ fn main() -> Result<()> {
 fn faces_cmd(
     source: &std::path::Path,
     models: Option<PathBuf>,
+    young: bool,
     crops: Option<PathBuf>,
     json: Option<PathBuf>,
 ) -> anyhow::Result<()> {
-    // ChronoSortData beside the program first (where ChronoSort keeps everything); the older app's folder only
-    // until its files have been moved over (Settings -> Files of an older ChronoSort).
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join("ChronoSortData").join("models").join("faces-opencv")))
-        .filter(|d| d.is_dir());
+    // Only ChronoSortData beside the program, never the PC's own folders.
     let dir = models
-        .or(beside)
         .or_else(|| cs_ai::pack_dir("faces-opencv"))
         .ok_or_else(|| anyhow::anyhow!("no models folder; pass --models"))?;
     let det = dir.join("face_detection_yunet_2023mar.onnx");
     let rec = dir.join("face_recognition_sface_2021dec.onnx");
     if !det.is_file() || !rec.is_file() {
         anyhow::bail!(
-            "face models not found in {}.
-Download them in the app (Settings -> AI models -> Faces) or pass --models.",
+            "face models not found in {}.\n\
+             Download them in ChronoSort (Settings -> AI models -> Faces) or pass --models.\n\
+             If an older ChronoSort downloaded them: Settings -> Files of an older ChronoSort -> Move.",
             dir.display()
         );
     }
@@ -412,7 +415,10 @@ Download them in the app (Settings -> AI models -> Faces) or pass --models.",
             );
         }
     };
-    let scan = cs_faces::folder::scan_folder(source, &m, &progress)?;
+    let mut scan = cs_faces::folder::scan_folder(source, &m, &progress)?;
+    if young {
+        scan.regroup(&[], true);
+    }
     eprintln!();
     println!(
         "{} photos, {} with faces, {} faces, {} groups ({:.1?})",

@@ -1,12 +1,13 @@
 //! Add a place, like the Tauri app's Places screen: choose a folder → see its photos and videos (the ones that
 //! already have a place are not ticked) → search the built-in place list (a town, an area or a country; no
-//! internet) with a small map → write the place into the ticked files (a verified copy of each is kept first)
+//! internet) or click a town on the offline map → write the place into the ticked files (a verified copy of each is kept first)
 //! → Undo, also for earlier runs in that folder. Logic: `cs_app::places` (ExifTool).
 
+use crate::mapview::{MapView, Mark};
 use crate::shell::{self, card, page, primary};
 use crate::sortflow::plural;
 use crate::{App, bold, colors, icons};
-use cs_app::places::{Folder, Found, Report, Target, UndoReport};
+use cs_app::places::{Folder, Found, Plan, Report, Target, UndoReport};
 use egui::{Align2, Color32, FontId, Key, RichText, Sense, Stroke, StrokeKind, vec2};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ enum Phase {
 
 enum Msg {
     Scanned(Box<Result<Folder, String>>),
+    Planned(Result<Plan, String>),
     Found(String, Box<Result<Found, String>>),
     Progress(usize, usize),
     Applied(Box<Result<Report, String>>),
@@ -32,6 +34,7 @@ enum Msg {
 
 enum Ask {
     Apply,
+    Names,
     Undo(String),
 }
 
@@ -47,6 +50,15 @@ pub struct PlacesScr {
     searching: bool,
     found: Option<Found>,
     target: Option<Target>,
+    map: MapView,
+    /// The rough middle of a chosen area or country (it is not part of the target).
+    middle: Option<(f64, f64)>,
+    map_note: Option<String>,
+    /// Names for the photos that only have a map position.
+    plan: Option<Plan>,
+    planning: bool,
+    /// The last run wrote names from positions, not one chosen place.
+    wrote_names: bool,
     working: Option<(usize, usize)>,
     cancel: Arc<AtomicBool>,
     report: Option<Report>,
@@ -73,6 +85,12 @@ impl Default for PlacesScr {
             searching: false,
             found: None,
             target: None,
+            map: MapView::default(),
+            middle: None,
+            map_note: None,
+            plan: None,
+            planning: false,
+            wrote_names: false,
             working: None,
             cancel: Arc::new(AtomicBool::new(false)),
             report: None,
@@ -91,6 +109,7 @@ fn label_of(t: &Target) -> String {
         Target::City { place } => place.label(),
         Target::Region { name, country, .. } => format!("{name}, {country} (general area)"),
         Target::Country { name, .. } => format!("{name} (country only)"),
+        Target::Names { names } => names.label(),
     }
 }
 
@@ -103,12 +122,17 @@ fn what_is_written(t: &Target) -> &'static str {
         Target::Country { .. } => {
             "Only the country name is written; no map position. An old map position, town or area name is removed."
         }
+        Target::Names { .. } => "Only the names are written; the map position stays as it is.",
     }
 }
 
 impl PlacesScr {
+    /// At work now, and how far (if that is known).
+    pub fn work(&self) -> Option<Option<f32>> {
+        self.busy().then(|| self.working.and_then(|(d, t)| (t > 0).then(|| d as f32 / t as f32)))
+    }
     pub fn busy(&self) -> bool {
-        self.looking || self.working.is_some() || self.undoing
+        self.looking || self.planning || self.working.is_some() || self.undoing
     }
     pub fn popup(&self) -> bool {
         self.ask.is_some()
@@ -135,6 +159,15 @@ impl PlacesScr {
                 s.files.len(),
                 s.files.iter().filter(|f| f.has_place).count(),
                 s.runs.len()
+            ));
+        }
+        v.push(self.map.state_text());
+        if let Some(p) = &self.plan {
+            v.push(format!(
+                "places.plan={} places.plan_unknown={} places.plan_first={:?}",
+                p.photos(),
+                p.unknown.len(),
+                p.groups.first().map(|g| g.0.label())
             ));
         }
         if let Some(r) = &self.report {
@@ -166,9 +199,26 @@ impl PlacesScr {
                         Ok(f) => {
                             // Photos that already have a place are not ticked (never overwritten by accident).
                             self.chosen = f.files.iter().filter(|x| !x.has_place).map(|x| x.rel.clone()).collect();
-                            self.scan = Some(Arc::new(f));
+                            let f = Arc::new(f);
+                            self.scan = Some(f.clone());
                             self.phase = Phase::Choose;
+                            self.plan = None;
+                            if f.files.iter().any(|x| x.gps.is_some() && !x.named) {
+                                self.planning = true;
+                                let (tx, ctx) = (self.tx.clone(), ctx.clone());
+                                std::thread::spawn(move || {
+                                    let _ = tx.send(Msg::Planned(cs_app::places::plan_names(&f)));
+                                    ctx.request_repaint();
+                                });
+                            }
                         }
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+                Msg::Planned(r) => {
+                    self.planning = false;
+                    match r {
+                        Ok(p) => self.plan = Some(p),
                         Err(e) => self.error = Some(e),
                     }
                 }
@@ -231,12 +281,34 @@ impl PlacesScr {
         }
     }
 
+    /// Write the chosen place into the ticked files.
     fn apply(&mut self, ctx: &egui::Context) {
         let (Some(s), Some(t)) = (self.scan.clone(), self.target.clone()) else { return };
         let rels: Vec<String> =
             s.files.iter().filter(|f| self.chosen.contains(&f.rel)).map(|f| f.rel.clone()).collect();
+        self.wrote_names = false;
+        self.write(ctx, rels.len(), move |progress, cancel| {
+            cs_app::places::apply(&s.folder, &rels, &t, progress, cancel)
+        });
+    }
+
+    /// Write the names that belong to the map positions.
+    fn apply_names(&mut self, ctx: &egui::Context) {
+        let (Some(s), Some(p)) = (self.scan.clone(), self.plan.clone()) else { return };
+        self.wrote_names = true;
+        self.write(ctx, p.photos(), move |progress, cancel| {
+            cs_app::places::write_names(&s.folder, &p, progress, cancel)
+        });
+    }
+
+    fn write(
+        &mut self,
+        ctx: &egui::Context,
+        total: usize,
+        job: impl FnOnce(&(dyn Fn(usize, usize) + Sync), &AtomicBool) -> Result<Report, String> + Send + 'static,
+    ) {
         self.error = None;
-        self.working = Some((0, rels.len()));
+        self.working = Some((0, total));
         self.cancel.store(false, Ordering::Relaxed);
         let (tx, ctx, cancel) = (self.tx.clone(), ctx.clone(), self.cancel.clone());
         std::thread::spawn(move || {
@@ -245,8 +317,7 @@ impl PlacesScr {
                 let _ = tx2.send(Msg::Progress(d, t));
                 c2.request_repaint();
             };
-            let r = cs_app::places::apply(&s.folder, &rels, &t, &progress, &cancel);
-            let _ = tx.send(Msg::Applied(Box::new(r)));
+            let _ = tx.send(Msg::Applied(Box::new(job(&progress, &cancel))));
             ctx.request_repaint();
         });
     }
@@ -279,7 +350,7 @@ impl PlacesScr {
 fn problem(ui: &mut egui::Ui, text: &str) {
     egui::Frame::new().fill(colors::RED.gamma_multiply(0.2)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(text).color(Color32::from_rgb(0xff, 0x9a, 0x9a)));
+        ui.label(RichText::new(text).color(colors::red_text()));
     });
 }
 
@@ -289,7 +360,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     s.poll(&ctx);
     // The footer of the Choose step stays at the bottom of the window.
     if s.phase == Phase::Choose {
-        egui::Panel::bottom("places-foot").frame(egui::Frame::new().fill(colors::PANEL).inner_margin(12.0)).show(
+        egui::Panel::bottom("places-foot").frame(egui::Frame::new().fill(colors::panel()).inner_margin(12.0)).show(
             ui,
             |ui| {
                 foot(&mut s, ui, &ctx);
@@ -304,7 +375,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                  can then show them on a map or find them by place. The list of places is built in, so no internet is \
                  needed.",
             )
-            .color(colors::MUTED),
+            .color(colors::muted()),
         );
         ui.add_space(10.0);
         if let Some(e) = &s.error {
@@ -332,14 +403,13 @@ fn pick(s: &mut PlacesScr, ui: &mut egui::Ui, ctx: &egui::Context) {
                 "Tip: use this on your sorted copies (for example Sorted\\2005), not on your only originals. A copy of \
                  every photo is kept before it is changed, so it can be undone.",
             )
-            .color(colors::MUTED)
+            .color(colors::muted())
             .small(),
         );
         ui.separator();
         ui.horizontal(|ui| {
             if s.looking {
-                ui.spinner();
-                ui.label(RichText::new("Looking at the photos …").color(colors::MUTED));
+                crate::work::wait(ui, crate::work::Tone::Places, "Looking at the photos …");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if primary(ui, !s.folder.trim().is_empty() && !s.looking, "Look at the photos") {
@@ -356,13 +426,13 @@ fn undone_note(s: &PlacesScr, ui: &mut egui::Ui) {
     if !u.kept.is_empty() {
         t += &format!(" {} changed again since and left alone.", plural(u.kept.len(), "was", "were"));
     }
-    ui.label(RichText::new(t).color(colors::GREEN).strong());
+    ui.label(RichText::new(t).color(colors::green()).strong());
     if !u.failed.is_empty() {
         card(ui, |ui| {
             ui.label(RichText::new(format!("Could not be put back ({})", u.failed.len())).font(bold(16.0)));
             ui.label(
                 RichText::new("The copies are still kept in .chronosort\\place-backups, so you can try Undo again.")
-                    .color(colors::MUTED)
+                    .color(colors::muted())
                     .small(),
             );
             for (p, why) in &u.failed {
@@ -383,7 +453,7 @@ fn choose(s: &mut PlacesScr, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Conte
                 t += &format!("{} a place (not ticked). ", plural(with_place, "already has", "already have"));
             }
             t += &format!("{} ticked.", plural(s.chosen.len(), "is", "are"));
-            ui.label(RichText::new(t).color(colors::MUTED));
+            ui.label(RichText::new(t).color(colors::muted()));
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
             if ui.add_enabled(!s.busy(), egui::Button::new(format!("{}  Another folder", icons::BACK))).clicked() {
@@ -407,6 +477,7 @@ fn choose(s: &mut PlacesScr, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Conte
             }
         });
     }
+    names_card(s, ui);
     ui.add_space(8.0);
     card(ui, |ui| {
         ui.label(RichText::new("Which place?").font(bold(15.0)));
@@ -422,41 +493,14 @@ fn choose(s: &mut PlacesScr, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Conte
         }
         if s.searching && s.found.is_none() {
             ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new("Loading the list of places (first time only) …").color(colors::MUTED).small());
+                crate::work::wait(ui, crate::work::Tone::Places, "Loading the list of places (first time only) …");
             });
         }
         if let Some(found) = s.found.clone() {
             choices(s, ui, &found);
         }
-        if let Some(t) = &s.target {
-            let (lat, lon, mark) = match t {
-                Target::City { place } => (place.lat, place.lon, crate::worldmap::Mark::Town),
-                Target::Region { .. } | Target::Country { .. } => {
-                    // The rough middle comes with the search result, not with the target.
-                    let hit = s.found.as_ref().and_then(|f| match t {
-                        Target::Region { name, code, .. } => {
-                            f.regions.iter().find(|r| &r.name == name && &r.code == code).map(|r| (r.lat, r.lon))
-                        }
-                        Target::Country { code, .. } => {
-                            f.countries.iter().find(|c| &c.code == code).map(|c| (c.lat, c.lon))
-                        }
-                        _ => None,
-                    });
-                    let (la, lo) = hit.unwrap_or((f64::NAN, f64::NAN));
-                    let m = if matches!(t, Target::Region { .. }) {
-                        crate::worldmap::Mark::Area
-                    } else {
-                        crate::worldmap::Mark::Country
-                    };
-                    (la, lo, m)
-                }
-            };
-            if lat.is_finite() {
-                ui.add_space(6.0);
-                crate::worldmap::show(ui, lat, lon, mark, &label_of(t));
-            }
-        }
+        ui.add_space(6.0);
+        map(s, ui, &f);
     });
     ui.add_space(8.0);
     // The files, by folder.
@@ -472,7 +516,7 @@ fn choose(s: &mut PlacesScr, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Conte
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(dir).monospace().strong());
-                ui.label(RichText::new(files.len().to_string()).color(colors::MUTED).small());
+                ui.label(RichText::new(files.len().to_string()).color(colors::muted()).small());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Untick all").clicked() {
                         for x in files {
@@ -491,7 +535,7 @@ fn choose(s: &mut PlacesScr, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Conte
                 for x in files {
                     let on = s.chosen.contains(&x.rel);
                     let (r, resp) = ui.allocate_exact_size(vec2(96.0, 96.0), Sense::click());
-                    ui.painter().rect_filled(r, 8.0, colors::CELL);
+                    ui.painter().rect_filled(r, 8.0, colors::cell());
                     let pic = shell::thumb(app, ui, &x.abs, cs_thumb::DEFAULT_SIZE, r.shrink(3.0), true);
                     if !pic {
                         let t = if x.kind == cs_model::MediaKind::Video {
@@ -504,16 +548,16 @@ fn choose(s: &mut PlacesScr, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Conte
                             Align2::CENTER_CENTER,
                             t,
                             FontId::proportional(13.0),
-                            colors::MUTED,
+                            colors::muted(),
                         );
                     }
                     if !on {
                         ui.painter().rect_filled(r, 8.0, Color32::from_black_alpha(130));
                     } else {
-                        ui.painter().rect_stroke(r, 8.0, Stroke::new(3.0, colors::ACCENT), StrokeKind::Inside);
+                        ui.painter().rect_stroke(r, 8.0, Stroke::new(3.0, colors::accent()), StrokeKind::Inside);
                     }
                     let b = egui::Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(18.0, 18.0));
-                    ui.painter().rect_filled(b, 4.0, if on { colors::ACCENT } else { colors::CELL });
+                    ui.painter().rect_filled(b, 4.0, if on { colors::accent() } else { colors::cell() });
                     if on {
                         ui.painter().text(
                             b.center(),
@@ -529,7 +573,7 @@ fn choose(s: &mut PlacesScr, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Conte
                             Align2::RIGHT_BOTTOM,
                             icons::PIN_FILLED,
                             FontId::proportional(16.0),
-                            colors::RED,
+                            colors::red_text(),
                         );
                     }
                     let tip = if x.has_place { format!("{} (already has a place)", x.rel) } else { x.rel.clone() };
@@ -542,6 +586,92 @@ fn choose(s: &mut PlacesScr, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Conte
         ui.add_space(8.0);
     }
     let _ = ctx;
+}
+
+/// The map: the photos that have a position, the chosen place, and a click to choose a town.
+fn map(s: &mut PlacesScr, ui: &mut egui::Ui, f: &Folder) {
+    let mark = match &s.target {
+        Some(Target::City { place }) => Some((place.lat, place.lon, Mark::Town)),
+        Some(t) => {
+            let m = if matches!(t, Target::Region { .. }) { Mark::Area } else { Mark::Country };
+            s.middle.map(|(la, lo)| (la, lo, m))
+        }
+        None => None,
+    };
+    let dots: Vec<(f64, f64)> = f.files.iter().filter_map(|x| x.gps).collect();
+    let size = vec2(ui.available_width(), 380.0);
+    if let Some((lat, lon)) = s.map.show(ui, size, mark, &dots)
+        && !s.busy()
+    {
+        match s.map.town_at(lat, lon) {
+            Some(place) => {
+                s.map_note = None;
+                s.map.keep_view(place.lat, place.lon);
+                s.target = Some(Target::City { place });
+            }
+            None => s.map_note = Some("No town there. Zoom in and click nearer to a town.".into()),
+        }
+    }
+    let note = match (&s.map_note, mark) {
+        (Some(n), _) => n.clone(),
+        (None, Some((_, _, m))) if m != Mark::Town => "Rough middle shown; no map position is written.".into(),
+        _ if s.map.wants_streets() => {
+            "This is as close as the built-in map goes. Streets for a region can be added in Settings.".into()
+        }
+        _ if dots.is_empty() => "Drag to move, + and − to zoom. Click a town to choose it.".into(),
+        _ => "Drag to move, + and − to zoom. Click a town to choose it. Yellow dots are photos with a position.".into(),
+    };
+    ui.label(RichText::new(note).color(colors::muted()).small());
+}
+
+/// Photos that know where they were taken, but not what the place is called.
+fn names_card(s: &mut PlacesScr, ui: &mut egui::Ui) {
+    if s.planning {
+        ui.add_space(8.0);
+        card(ui, |ui| {
+            crate::work::wait(ui, crate::work::Tone::Places, "Looking up the names of the map positions …");
+        });
+        return;
+    }
+    let Some(p) = s.plan.clone().filter(|p| p.photos() + p.unknown.len() > 0) else { return };
+    ui.add_space(8.0);
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            let t = plural(
+                p.photos(),
+                "photo has a map position but no place name",
+                "photos have a map position but no place name",
+            );
+            ui.label(RichText::new(t).font(bold(15.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if shell::accent(ui, p.photos() > 0 && !s.busy(), "Fill in the names …") {
+                    s.ask = Some(Ask::Names);
+                }
+            });
+        });
+        ui.label(
+            RichText::new("The names come from the nearest town in the built-in list, so near a town border they can be the neighbour's.")
+                .color(colors::muted())
+                .small(),
+        );
+        let row = |ui: &mut egui::Ui, (n, files): &(cs_app::places::Names, Vec<String>)| {
+            ui.label(format!("{} — {}", n.label(), plural(files.len(), "photo", "photos")));
+        };
+        p.groups.iter().take(5).for_each(|g| row(ui, g));
+        if p.groups.len() > 5 {
+            egui::CollapsingHeader::new(format!("{} more", plural(p.groups.len() - 5, "place", "places")))
+                .show(ui, |ui| p.groups.iter().skip(5).for_each(|g| row(ui, g)));
+        }
+        if !p.unknown.is_empty() {
+            let t = plural(p.unknown.len(), "photo is", "photos are");
+            ui.label(
+                RichText::new(format!(
+                    "{t} too far from any town, or too close to a border, to name for certain: left alone."
+                ))
+                .color(colors::muted()),
+            );
+        }
+    });
 }
 
 fn choices(s: &mut PlacesScr, ui: &mut egui::Ui, found: &Found) {
@@ -583,7 +713,7 @@ fn choices(s: &mut PlacesScr, ui: &mut egui::Ui, found: &Found) {
         ));
     }
     if items.is_empty() {
-        ui.label(RichText::new("No place found. Try another spelling or a bigger town nearby.").color(colors::MUTED));
+        ui.label(RichText::new("No place found. Try another spelling or a bigger town nearby.").color(colors::muted()));
         return;
     }
     let same = |a: &Target, b: &Target| match (a, b) {
@@ -599,14 +729,24 @@ fn choices(s: &mut PlacesScr, ui: &mut egui::Ui, found: &Found) {
         for (t, title, sub) in items {
             let on = s.target.as_ref().is_some_and(|x| same(x, &t));
             let mut job = egui::text::LayoutJob::default();
-            job.append(&format!("{title}\n"), 0.0, egui::TextFormat::simple(bold(15.0), colors::TEXT));
-            job.append(&sub, 0.0, egui::TextFormat::simple(FontId::proportional(12.5), colors::MUTED));
+            job.append(&format!("{title}\n"), 0.0, egui::TextFormat::simple(bold(15.0), colors::text()));
+            job.append(&sub, 0.0, egui::TextFormat::simple(FontId::proportional(12.5), colors::muted()));
             job.wrap.max_width = w - 24.0;
             let b = egui::Button::new(job)
                 .min_size(vec2(w, 52.0))
-                .fill(if on { colors::ACCENT.gamma_multiply(0.22) } else { colors::CELL })
-                .stroke(Stroke::new(1.0, if on { colors::ACCENT } else { colors::CELL_HOVER }));
+                .fill(if on { colors::accent().gamma_multiply(0.22) } else { colors::cell() })
+                .stroke(Stroke::new(1.0, if on { colors::accent() } else { colors::cell_hover() }));
             if ui.add_sized([w, 52.0], b).clicked() {
+                s.map_note = None;
+                s.middle = match &t {
+                    Target::Region { name, code, .. } => {
+                        found.regions.iter().find(|r| &r.name == name && &r.code == code).map(|r| (r.lat, r.lon))
+                    }
+                    Target::Country { code, .. } => {
+                        found.countries.iter().find(|c| &c.code == code).map(|c| (c.lat, c.lon))
+                    }
+                    _ => None,
+                };
                 s.target = Some(t);
             }
         }
@@ -614,21 +754,29 @@ fn choices(s: &mut PlacesScr, ui: &mut egui::Ui, found: &Found) {
 }
 
 fn foot(s: &mut PlacesScr, ui: &mut egui::Ui, ctx: &egui::Context) {
-    ui.horizontal(|ui| {
-        if let Some((d, t)) = s.working {
-            ui.vertical(|ui| {
-                ui.set_width(460.0);
-                let f = if t > 0 { d as f32 / t as f32 } else { 0.0 };
-                ui.add(egui::ProgressBar::new(f).desired_height(10.0));
-                ui.label(RichText::new(format!("Adding the place: {d} of {t} …")).color(colors::MUTED).small());
-            });
-            if ui.button(format!("{}  Stop", icons::STOP)).clicked() {
-                s.cancel.store(true, Ordering::Relaxed);
-            }
-            return;
+    if let Some((d, t)) = s.working {
+        let note = if s.wrote_names { None } else { s.target.as_ref().map(label_of) };
+        let note = note.unwrap_or_else(|| "Names for the map positions".into());
+        if crate::work::panel(
+            ui,
+            "places",
+            &crate::work::Job {
+                tone: crate::work::Tone::Places,
+                title: "Adding the place",
+                note: &note,
+                done: d as u64,
+                total: t as u64,
+                unit: "photos",
+            },
+            true,
+        ) {
+            s.cancel.store(true, Ordering::Relaxed);
         }
+        return;
+    }
+    ui.horizontal(|ui| {
         let t = s.target.as_ref().map_or("Choose a place above.".to_string(), |t| format!("Place: {}", label_of(t)));
-        ui.label(RichText::new(t).color(colors::MUTED));
+        ui.label(RichText::new(t).color(colors::muted()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let n = s.chosen.len();
             if primary(
@@ -644,21 +792,22 @@ fn foot(s: &mut PlacesScr, ui: &mut egui::Ui, ctx: &egui::Context) {
 }
 
 fn done(s: &mut PlacesScr, ui: &mut egui::Ui, ctx: &egui::Context) {
-    let (Some(r), Some(t)) = (s.report.as_ref(), s.target.as_ref()) else { return };
-    let (changed, failed, run, label) = (r.changed, r.failed.clone(), r.run.clone(), label_of(t));
+    let Some(r) = s.report.as_ref() else { return };
+    let (changed, failed, run) = (r.changed, r.failed.clone(), r.run.clone());
+    let what = match s.target.as_ref().filter(|_| !s.wrote_names) {
+        Some(t) => format!("“{}” was added", label_of(t)),
+        None => "The place names were added".to_string(),
+    };
     card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(icons::CHECK_CIRCLE).size(44.0).color(colors::GREEN));
+            ui.label(RichText::new(icons::CHECK_CIRCLE).size(44.0).color(colors::green()));
             ui.vertical(|ui| {
-                ui.label(
-                    RichText::new(format!("“{label}” was added to {}", plural(changed, "photo", "photos")))
-                        .font(bold(22.0)),
-                );
+                ui.label(RichText::new(format!("{what} to {}", plural(changed, "photo", "photos"))).font(bold(22.0)));
                 ui.label(
                     RichText::new(
                         "A copy of each photo was kept first, in .chronosort\\place-backups inside the folder.",
                     )
-                    .color(colors::MUTED),
+                    .color(colors::muted()),
                 );
             });
         });
@@ -682,7 +831,7 @@ fn done(s: &mut PlacesScr, ui: &mut egui::Ui, ctx: &egui::Context) {
             }
         }
         if s.undoing {
-            ui.spinner();
+            crate::work::wait(ui, crate::work::Tone::Places, "Undoing …");
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if primary(ui, !s.busy(), "Add another place") {
@@ -724,6 +873,18 @@ fn questions(s: &mut PlacesScr, ui: &mut egui::Ui, ctx: &egui::Context) {
             text += "\n\nThis changes these files. A copy of each photo is kept first, so you can undo it.";
             (format!("Add “{}” to {}?", label_of(t), plural(n, "photo", "photos")), text, "Add the place")
         }
+        Ask::Names => {
+            let p = s.plan.clone().unwrap_or_default();
+            (
+                format!("Fill in the names of {}?", plural(p.groups.len(), "place", "places")),
+                format!(
+                    "Town, area and country are written into {}. The map positions stay as they are.\n\nThis changes \
+                     these files. A copy of each photo is kept first, so you can undo it.",
+                    plural(p.photos(), "photo", "photos")
+                ),
+                "Fill in the names",
+            )
+        }
         Ask::Undo(_) => (
             "Undo?".to_string(),
             "Put these photos back the way they were before the place was added?".to_string(),
@@ -739,8 +900,8 @@ fn questions(s: &mut PlacesScr, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label(&text);
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            let b =
-                egui::Button::new(RichText::new(format!("  {button}  ")).color(Color32::WHITE)).fill(colors::ACCENT);
+            let b = egui::Button::new(RichText::new(format!("  {button}  ")).color(colors::on_accent()))
+                .fill(colors::accent());
             yes = ui.add(b).clicked();
             no = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
         });
@@ -748,6 +909,7 @@ fn questions(s: &mut PlacesScr, ui: &mut egui::Ui, ctx: &egui::Context) {
     if yes {
         match s.ask.take() {
             Some(Ask::Apply) => s.apply(ctx),
+            Some(Ask::Names) => s.apply_names(ctx),
             Some(Ask::Undo(run)) => s.undo(run, ctx),
             None => {}
         }

@@ -17,7 +17,7 @@ pub fn set_wallpaper(src: &Path, style: &str, data: &Path) -> Res<String> {
     let dir = data.join("wallpaper");
     {
         let photo = crate::open_any(src)?;
-        let rgb = cs_image::preview_rgb8(&photo.image, MAX_SIDE)?;
+        let rgb = crate::srgb(&photo.image, MAX_SIDE)?;
         std::fs::create_dir_all(&dir).map_err(err)?;
         let file = fileops::free_name(&dir, &format!("wallpaper-{}.jpg", crate::now_unix()));
         let mut bytes = Vec::new();

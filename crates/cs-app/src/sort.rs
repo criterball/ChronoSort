@@ -5,11 +5,13 @@
 
 use crate::{Res, err, now_unix};
 use cs_model::{Decision, ItemReport, MediaKind, TransferMode};
-use cs_plan::{MonthPolicy, Naming, Plan, PlanOptions, Skipped};
+use cs_plan::{MonthPolicy, Naming, Place, Plan, PlanOptions, Skipped};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+pub use cs_exec::move_problem;
 
 /// The analysed source folder.
 #[derive(Clone, Debug)]
@@ -23,9 +25,23 @@ pub struct Analysis {
     pub junk: usize,
     pub duplicates: usize,
     pub errors: Vec<String>,
+    /// `review` is for sorting in place, see `set_in_place`.
+    pub in_place: bool,
 }
 
 impl Analysis {
+    /// In place, only photos and videos are sorted: nobody is asked for the year of a document.
+    pub fn set_in_place(&mut self, on: bool) {
+        self.in_place = on;
+        let ask = |i: &ItemReport| match i.kind {
+            MediaKind::Sidecar => false,
+            MediaKind::Unknown => !on,
+            _ => true,
+        };
+        let open = self.items.iter().enumerate();
+        self.review =
+            open.filter(|(_, i)| matches!(i.decision, Decision::Review { .. }) && ask(i)).map(|(n, _)| n).collect();
+    }
     pub fn abs(&self, rel: &str) -> Option<PathBuf> {
         cs_exec::join_rel(&self.source, rel).ok()
     }
@@ -46,17 +62,18 @@ pub fn analyze(source: &Path, progress: &(dyn Fn(usize, usize) + Sync)) -> Res<A
         duplicates: 0,
         errors: a.errors.iter().map(|(p, e)| format!("{}: {e}", p.display())).collect(),
         items: vec![],
+        in_place: false,
     };
-    for (n, i) in a.items.iter().enumerate() {
+    for i in &a.items {
         out.duplicates += usize::from(i.duplicate_of.is_some());
         match &i.decision {
             Decision::Auto { year, .. } => *out.auto_by_year.entry(*year).or_default() += 1,
-            Decision::Review { .. } if i.kind != MediaKind::Sidecar => out.review.push(n),
             Decision::Review { .. } => {}
             Decision::Skip { .. } => out.junk += 1,
         }
     }
     out.items = a.items;
+    out.set_in_place(false);
     Ok(out)
 }
 
@@ -110,6 +127,10 @@ pub struct PlanSummary {
     /// At most 300.
     pub already_there: Vec<AlreadyRow>,
     pub notes: Vec<String>,
+    /// Sorting in place: files that are where they belong already.
+    pub already_placed: usize,
+    /// Sorting in place: files that are no photos or videos and stay.
+    pub not_media: usize,
 }
 
 /// Plan the copy. Reads the destination (what is already there); writes nothing.
@@ -119,8 +140,11 @@ pub fn make_plan(
     months: &str,
     naming: &str,
     resolutions: &HashMap<String, i16>,
+    place: Place,
 ) -> Res<(Plan, PlanSummary)> {
     let opts = PlanOptions {
+        place,
+        root_name: a.source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         months: month_policy(months),
         naming: Naming::parse(naming).map_err(err)?,
         accept_suggested: false,
@@ -172,6 +196,8 @@ pub fn make_plan(
             .take(300)
             .collect(),
         notes: plan.notes.clone(),
+        already_placed: plan.already_placed,
+        not_media: count(|x| matches!(x, Skipped::NotMedia { .. })),
     };
     Ok((plan, s))
 }
@@ -187,12 +213,66 @@ pub fn run(
 ) -> Res<cs_exec::ExecReport> {
     let opts =
         cs_exec::ExecOptions { mode, threads: threads.clamp(1, 32), progress: Some(progress), ..Default::default() };
-    cs_exec::execute(source, dest, plan, &opts).map_err(err)
+    let go = || cs_exec::execute(source, dest, plan, &opts).map_err(err);
+    if mode == TransferMode::Copy { go() } else { crate::tagmove::guarded(dest, go, |r| &r.moved) }
+}
+
+/// Sort in place: the files are only renamed inside their folder.
+pub fn run_in_place(
+    root: &Path,
+    plan: &Plan,
+    remove_empty: bool,
+    progress: cs_exec::ProgressFn,
+) -> Res<cs_exec::ExecReport> {
+    if let Some(p) = in_place_problem(root) {
+        return Err(p);
+    }
+    let opts = cs_exec::ExecOptions { progress: Some(progress), ..Default::default() };
+    let go = || cs_exec::execute_in_place(root, plan, &opts, remove_empty).map_err(err);
+    crate::tagmove::guarded(root, go, |r| &r.moved)
+}
+
+/// Files the last in-place sorting of this folder renamed, when it can still be undone.
+pub fn undoable_in_place(root: &Path) -> usize {
+    cs_exec::undoable_in_place(root).unwrap_or(0)
+}
+
+/// Folders whose pictures belong to Windows or to programs must not be sorted in place.
+pub fn in_place_problem(root: &Path) -> Option<String> {
+    let n = |p: &Path| p.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let r = n(root);
+    ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|v| n(Path::new(&v)))
+        .filter(|v| !v.is_empty())
+        .any(|v| r == v || r.starts_with(&format!("{v}/")) || v.starts_with(&format!("{r}/")))
+        .then(|| {
+            "This folder has files of Windows or of programs in it. Please choose a folder with only your photos."
+                .to_string()
+        })
+}
+
+/// Files waiting for a check whose folder tells the year, with nothing in the photo that says otherwise.
+pub fn years_from_folders(a: &Analysis) -> Vec<(String, i16)> {
+    use cs_model::DateSource::*;
+    a.review_items()
+        .filter_map(|i| {
+            let f = i.evidence.iter().filter(|e| e.source == FolderPath && e.weight >= 0.5);
+            let year = f.max_by(|x, y| x.weight.total_cmp(&y.weight))?.date.year;
+            let clear = i
+                .evidence
+                .iter()
+                .filter(|e| e.weight > 0.1 && !matches!(e.source, FsModified | FsCreated))
+                .all(|e| e.date.year == year);
+            clear.then(|| (i.rel_path.clone(), year))
+        })
+        .collect()
 }
 
 /// Undo the last run into `dest` (copies changed since are kept).
 pub fn undo(dest: &Path) -> Res<cs_exec::UndoReport> {
-    cs_exec::undo(dest, None).map_err(err)
+    crate::tagmove::guarded(dest, || cs_exec::undo(dest, None).map_err(err), |r| &r.moved)
 }
 
 /// A progress function for `run` from a plain closure.
@@ -220,7 +300,7 @@ struct Saved {
     ai: BTreeMap<String, (serde_json::Value, Option<String>)>,
 }
 
-fn review_file(data: &Path, source: &Path) -> PathBuf {
+pub(crate) fn review_file(data: &Path, source: &Path) -> PathBuf {
     let key = source.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase();
     let h = blake3::hash(key.as_bytes()).to_hex();
     data.join("reviews").join(format!("{}.json", &h[..24]))
@@ -306,6 +386,132 @@ mod tests {
         assert!(!same_or_nested("", "D:\\x"));
     }
 
+    fn tree(r: &Path) -> BTreeMap<String, (Vec<u8>, std::time::SystemTime)> {
+        fn walk(d: &Path, r: &Path, o: &mut BTreeMap<String, (Vec<u8>, std::time::SystemTime)>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if e.file_name() != ".chronosort" {
+                        walk(&p, r, o);
+                    }
+                } else {
+                    let rel = p.strip_prefix(r).unwrap().to_string_lossy().replace('\\', "/");
+                    o.insert(rel, (std::fs::read(&p).unwrap(), e.metadata().unwrap().modified().unwrap()));
+                }
+            }
+        }
+        let mut o = BTreeMap::new();
+        walk(r, r, &mut o);
+        o
+    }
+
+    /// The whole way with real files: folders with dates, files without, then back again.
+    #[test]
+    fn sort_in_place_and_undo() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        let put = |n: &str, c: &[u8]| {
+            let p = r.join(n);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, c).unwrap();
+        };
+        let jpg = |c: String| [b"\xff\xd8\xff\xe0 ", c.as_bytes()].concat();
+        for i in 1..=12 {
+            put(&format!("2005-07-14 15.30 Beach/IMG_{i}.jpg"), &jpg(format!("beach {i}")));
+            put(&format!("20060102 Snow/IMG_{i}.jpg"), &jpg(format!("snow {i}")));
+        }
+        put("2005-07-14 15.30 Beach/IMG_3.xmp", b"belongs to 3");
+        put("2005-07-14 15.30 Beach/ticket.pdf", b"%PDF-1.4 not a photo");
+        put("somewhere/IMG_20070304_101010.jpg", &jpg("own date".into()));
+        put("somewhere/letter.docx", b"not a photo");
+        put("2007/IMG_20070305_101010.jpg", &jpg("in its place".into()));
+        let before = tree(r);
+        let mut a = analyze(r, &|_, _| {}).unwrap();
+        assert!(a.review_items().any(|i| i.rel_path.ends_with("letter.docx")), "copying asks about it");
+        a.set_in_place(true);
+        let years: HashMap<String, i16> = years_from_folders(&a).into_iter().collect();
+        assert_eq!(years.len(), a.review.len(), "{:?}", a.review_items().collect::<Vec<_>>());
+        let (plan, s) = make_plan(&a, r, "ask", "folder", &years, Place::YearsHere).unwrap();
+        assert!(s.ready && s.already_placed == 1 && s.unresolved == 0 && s.not_media == 2, "{s:?}");
+        let rep = run_in_place(r, &plan, true, progress_fn(|_, _, _| {})).unwrap();
+        assert!(rep.failed.is_empty() && rep.copied == s.files, "{rep:?}");
+        let now = tree(r);
+        assert_eq!(now.len(), before.len());
+        assert_eq!(now["2005/2005-07-14 15.30 Beach 003.jpg"], before["2005-07-14 15.30 Beach/IMG_3.jpg"]);
+        assert_eq!(now["2005/2005-07-14 15.30 Beach 003.xmp"], before["2005-07-14 15.30 Beach/IMG_3.xmp"]);
+        assert_eq!(now["2006/20060102 Snow 012.jpg"], before["20060102 Snow/IMG_12.jpg"]);
+        assert!(now.contains_key("2007/IMG_20070304_101010.jpg") && now.contains_key("somewhere/letter.docx"));
+        assert!(now.contains_key("2005-07-14 15.30 Beach/ticket.pdf"));
+        assert!(!r.join("20060102 Snow").exists() && r.join("somewhere").exists() && rep.dirs_removed == 1);
+        // Sorting again finds nothing to do.
+        let b = analyze(r, &|_, _| {}).unwrap();
+        let again: HashMap<String, i16> = years_from_folders(&b).into_iter().collect();
+        let (_, s2) = make_plan(&b, r, "ask", "folder", &again, Place::YearsHere).unwrap();
+        assert_eq!(s2.files, 0, "{:?}", s2.sample);
+        // A photo changed since then goes back too, with its change.
+        std::fs::write(r.join("2006/20060102 Snow 001.jpg"), b"edited").unwrap();
+        assert_eq!(undoable_in_place(r), rep.copied);
+        let u = undo(r).unwrap();
+        assert_eq!(undoable_in_place(r), 0);
+        assert!(u.failed.is_empty() && u.kept_modified.is_empty() && u.restored == rep.copied, "{u:?}");
+        let back = tree(r);
+        assert_eq!(back.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
+        assert!(before.iter().all(|(n, v)| n == "20060102 Snow/IMG_1.jpg" || back[n] == *v));
+        assert_eq!(back["20060102 Snow/IMG_1.jpg"].0, b"edited");
+        assert!(!r.join("2005").exists() && r.join("2007").exists());
+    }
+
+    /// The folder is somewhere else by the time of the undo (a stick with a new drive letter).
+    #[test]
+    fn undo_in_place_after_the_folder_moved() {
+        let d = tempfile::tempdir().unwrap();
+        let (old, new) = (d.path().join("old"), d.path().join("new"));
+        std::fs::create_dir_all(old.join("x")).unwrap();
+        std::fs::write(old.join("x/IMG_20050304_101010.jpg"), b"\xff\xd8\xff\xe0 a").unwrap();
+        let a = analyze(&old, &|_, _| {}).unwrap();
+        let (plan, _) = make_plan(&a, &old, "ask", "keep", &HashMap::new(), Place::YearsHere).unwrap();
+        assert_eq!(run_in_place(&old, &plan, false, progress_fn(|_, _, _| {})).unwrap().copied, 1);
+        std::fs::rename(&old, &new).unwrap();
+        assert_eq!(undoable_in_place(&new), 1);
+        assert_eq!(undo(&new).unwrap().restored, 1);
+        assert!(new.join("x/IMG_20050304_101010.jpg").exists() && !old.exists());
+    }
+
+    /// One file of a pair cannot go: both stay. A name taken meanwhile is never replaced.
+    #[test]
+    fn in_place_stays_together() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        for (n, c) in
+            [("x/IMG_20050304_101010.jpg", "a"), ("x/IMG_20050304_101010.xmp", "b"), ("x/IMG_20050305_101010.jpg", "c")]
+        {
+            std::fs::create_dir_all(r.join("x")).unwrap();
+            let start: &[u8] = if n.ends_with("jpg") { b"\xff\xd8\xff\xe0 " } else { b"" };
+            std::fs::write(r.join(n), [start, c.as_bytes()].concat()).unwrap();
+        }
+        let a = analyze(r, &|_, _| {}).unwrap();
+        let (plan, s) = make_plan(&a, r, "ask", "keep", &HashMap::new(), Place::YearsHere).unwrap();
+        assert_eq!(s.files, 3);
+        std::fs::create_dir_all(r.join("2005")).unwrap();
+        std::fs::write(r.join("2005/IMG_20050304_101010.xmp"), "someone else's").unwrap();
+        let rep = run_in_place(r, &plan, true, progress_fn(|_, _, _| {})).unwrap();
+        assert_eq!((rep.copied, rep.failed.len(), rep.dirs_removed), (1, 2, 0), "{rep:?}");
+        assert!(r.join("x/IMG_20050304_101010.jpg").exists() && r.join("x/IMG_20050304_101010.xmp").exists());
+        assert_eq!(std::fs::read(r.join("2005/IMG_20050304_101010.xmp")).unwrap(), b"someone else's");
+        assert_eq!(undo(r).unwrap().restored, 1);
+        assert!(r.join("x/IMG_20050305_101010.jpg").exists());
+    }
+
+    #[test]
+    fn not_where_programs_live() {
+        for v in ["SystemRoot", "APPDATA", "USERPROFILE"] {
+            if let Some(p) = std::env::var_os(v) {
+                assert!(in_place_problem(Path::new(&p)).is_some(), "{v}");
+            }
+        }
+        assert!(in_place_problem(Path::new("Q:\\Photos")).is_none());
+    }
+
     #[test]
     fn analyse_plan_copy_undo_and_remember() {
         let src = tempfile::tempdir().unwrap();
@@ -327,7 +533,7 @@ mod tests {
         save_review(data.path(), &a, &res, &HashMap::new()).unwrap();
         let back = load_review(data.path(), &a);
         assert_eq!(back.resolutions, res);
-        let (plan, s) = make_plan(&a, dst.path(), "ask", "keep", &res).unwrap();
+        let (plan, s) = make_plan(&a, dst.path(), "ask", "keep", &res, Place::Elsewhere).unwrap();
         assert!(s.ready);
         assert_eq!(s.duplicates, 1);
         assert_eq!(s.files, 3);

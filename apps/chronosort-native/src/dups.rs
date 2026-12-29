@@ -108,6 +108,11 @@ impl Default for Dups {
 }
 
 impl Dups {
+    /// At work now, and how far (if that is known).
+    pub fn work(&self) -> Option<Option<f32>> {
+        let (d, t) = if self.phase == Phase::Scanning { self.progress } else { (0, 0) };
+        self.busy().then(|| (t > 0).then(|| d as f32 / t as f32))
+    }
     pub fn busy(&self) -> bool {
         matches!(self.phase, Phase::Scanning | Phase::Working) || self.undoing
     }
@@ -342,7 +347,7 @@ fn when(t: Option<i64>) -> String {
 fn problem(ui: &mut egui::Ui, text: &str) {
     egui::Frame::new().fill(colors::RED.gamma_multiply(0.2)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(text).color(Color32::from_rgb(0xff, 0x9a, 0x9a)));
+        ui.label(RichText::new(text).color(colors::red_text()));
     });
 }
 
@@ -383,17 +388,35 @@ fn pick(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
                 "Finds files that are exactly the same, byte for byte, even if their names differ, and if you like also \
                  the same photo saved in another size or quality. Checking only reads files.",
             )
-            .color(colors::MUTED),
+            .color(colors::muted()),
         );
         ui.add_space(12.0);
+        if d.phase == Phase::Scanning {
+            let (n, t) = d.progress;
+            let names: Vec<String> = d.folders.iter().map(|f| f.display().to_string()).collect();
+            crate::work::panel(
+                ui,
+                "dups-scan",
+                &crate::work::Job {
+                    tone: crate::work::Tone::Dups,
+                    title: "Looking for duplicates",
+                    note: &names.join(", "),
+                    done: n as u64,
+                    total: t as u64,
+                    unit: "files",
+                },
+                false,
+            );
+            return;
+        }
         card(ui, |ui| {
             ui.label(RichText::new("Folders to check").font(bold(15.0)));
             if d.folders.is_empty() {
-                ui.label(RichText::new("No folder chosen yet.").color(colors::MUTED));
+                ui.label(RichText::new("No folder chosen yet.").color(colors::muted()));
             }
             let mut remove = None;
             for (i, f) in d.folders.iter().enumerate() {
-                egui::Frame::new().fill(colors::CELL).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                egui::Frame::new().fill(colors::cell()).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(f.display().to_string()).monospace());
@@ -433,7 +456,7 @@ fn pick(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
             });
             ui.label(
                 RichText::new("You can add several, e.g. an old backup and your picture folder.")
-                    .color(colors::MUTED)
+                    .color(colors::muted())
                     .small(),
             );
             ui.add_enabled(
@@ -456,16 +479,6 @@ fn pick(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if d.phase == Phase::Scanning {
-                    ui.vertical(|ui| {
-                        ui.set_width(420.0);
-                        let (n, t) = d.progress;
-                        let f = if t > 0 { n as f32 / t as f32 } else { 0.0 };
-                        ui.add(egui::ProgressBar::new(f).animate(t == 0).desired_height(10.0));
-                        let total = if t > 0 { t.to_string() } else { "…".into() };
-                        ui.label(RichText::new(format!("Checked {n} of {total} files")).color(colors::MUTED));
-                    });
-                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if primary(ui, !d.folders.is_empty() && !busy, "Find duplicates") {
                         d.start_scan(app.loader_cache(), &ctx);
@@ -483,11 +496,11 @@ fn results(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
         page(ui, "dups-none", 700.0, |ui| {
             card(ui, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(icons::CHECK_CIRCLE).size(44.0).color(colors::GREEN));
+                    ui.label(RichText::new(icons::CHECK_CIRCLE).size(44.0).color(colors::green()));
                     ui.label(RichText::new("No duplicates found").font(bold(22.0)));
                     ui.label(
                         RichText::new(format!("{} checked.", plural(s.files_scanned, "file", "files")))
-                            .color(colors::MUTED),
+                            .color(colors::muted()),
                     );
                     ui.add_space(8.0);
                     if primary(ui, true, "Check other folders") {
@@ -534,7 +547,7 @@ fn results(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
                         plural(s.not_compared, "photo", "photos")
                     );
                 }
-                ui.label(RichText::new(sub).color(colors::MUTED));
+                ui.label(RichText::new(sub).color(colors::muted()));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if ui.add_enabled(!d.busy(), egui::Button::new(format!("{}  Start over", icons::BACK))).clicked() {
@@ -556,9 +569,9 @@ fn results(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
                             let off = d.skip.contains(&g.hash);
                             let (r, resp) = ui.allocate_exact_size(vec2(288.0, 62.0), Sense::click());
                             let fill = if on {
-                                colors::ACCENT.gamma_multiply(0.22)
+                                colors::accent().gamma_multiply(0.22)
                             } else if resp.hovered() {
-                                colors::CELL
+                                colors::cell()
                             } else {
                                 Color32::TRANSPARENT
                             };
@@ -566,13 +579,13 @@ fn results(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
                                 r,
                                 6.0,
                                 fill,
-                                Stroke::new(1.0, if on { colors::ACCENT } else { Color32::TRANSPARENT }),
+                                Stroke::new(1.0, if on { colors::accent() } else { Color32::TRANSPARENT }),
                                 egui::StrokeKind::Inside,
                             );
                             let k = d.keep.get(&g.hash).copied().unwrap_or(g.keep).min(g.files.len() - 1);
                             let f = &g.files[k];
                             let mini = egui::Rect::from_min_size(r.min + vec2(6.0, 5.0), vec2(52.0, 52.0));
-                            ui.painter().rect_filled(mini, 6.0, colors::CELL);
+                            ui.painter().rect_filled(mini, 6.0, colors::cell());
                             let pic = matches!(f.kind, MediaKind::Image | MediaKind::Video)
                                 && shell::thumb(app, ui, &f.abs, cs_thumb::DEFAULT_SIZE, mini, true);
                             if !pic {
@@ -586,10 +599,10 @@ fn results(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
                                     Align2::CENTER_CENTER,
                                     t,
                                     FontId::proportional(12.0),
-                                    colors::MUTED,
+                                    colors::muted(),
                                 );
                             }
-                            let tc = if off { colors::MUTED } else { colors::TEXT };
+                            let tc = if off { colors::muted() } else { colors::text() };
                             let x = mini.right() + 10.0;
                             let w = r.right() - x - 6.0;
                             let g1 = ui.painter().layout(name_of(&f.rel).to_string(), bold(14.0), tc, w);
@@ -609,7 +622,7 @@ fn results(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
                                 Align2::LEFT_TOP,
                                 t2,
                                 FontId::proportional(12.5),
-                                colors::MUTED,
+                                colors::muted(),
                             );
                             if on && d.scroll_sel {
                                 resp.scroll_to_me(None);
@@ -649,7 +662,7 @@ fn set_pane(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, s: &DupScan, pane_h:
     card(ui, |ui| {
         let big_h = (pane_h * 0.52).max(220.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), big_h), Sense::hover());
-        ui.painter().rect_filled(rect, 6.0, colors::CELL);
+        ui.painter().rect_filled(rect, 6.0, colors::cell());
         let f = &g.files[shown_i];
         let pic = matches!(f.kind, MediaKind::Image | MediaKind::Video)
             && (shell::thumb(app, ui, &f.abs, cs_thumb::PREVIEW_SIZE, rect, false)
@@ -660,7 +673,7 @@ fn set_pane(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, s: &DupScan, pane_h:
                 MediaKind::Image => "Loading the preview…",
                 _ => "No preview for this file type. Use “Show in Explorer” to open it.",
             };
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(14.0), colors::MUTED);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(14.0), colors::muted());
         }
         if g.similar {
             let px = f.pixels.map(|(w, h)| format!(" · {w} × {h}")).unwrap_or_default();
@@ -675,7 +688,7 @@ fn set_pane(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, s: &DupScan, pane_h:
             ui.label(RichText::new(format!("Set {} of {}", gi + 1, s.groups.len())).strong());
             let sub =
                 if g.similar { "different files, same picture".to_string() } else { format!("{} each", bytes(g.size)) };
-            ui.label(RichText::new(sub).color(colors::MUTED));
+            ui.label(RichText::new(sub).color(colors::muted()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut inc = !off;
                 if ui.checkbox(&mut inc, "include this set").changed() {
@@ -701,7 +714,7 @@ fn set_pane(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, s: &DupScan, pane_h:
             });
         });
         if g.similar {
-            egui::Frame::new().fill(colors::AMBER.gamma_multiply(0.15)).corner_radius(6.0).inner_margin(8.0).show(
+            egui::Frame::new().fill(colors::amber().gamma_multiply(0.15)).corner_radius(6.0).inner_margin(8.0).show(
                 ui,
                 |ui| {
                     ui.set_width(ui.available_width());
@@ -718,7 +731,7 @@ fn set_pane(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, s: &DupScan, pane_h:
         } else {
             ui.label(
                 RichText::new("These copies are the same picture, byte for byte. Choose where to keep it:")
-                    .color(colors::MUTED)
+                    .color(colors::muted())
                     .small(),
             );
         }
@@ -726,13 +739,13 @@ fn set_pane(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, s: &DupScan, pane_h:
             let is_kept = kept == i;
             let peeked = g.similar && shown_i == i;
             let stroke = if is_kept && !off {
-                colors::GREEN
+                colors::green()
             } else if peeked {
-                colors::ACCENT
+                colors::accent()
             } else {
-                colors::CELL_HOVER
+                colors::cell_hover()
             };
-            let fill = if is_kept && !off { colors::GREEN.gamma_multiply(0.12) } else { Color32::TRANSPARENT };
+            let fill = if is_kept && !off { colors::green().gamma_multiply(0.12) } else { Color32::TRANSPARENT };
             let r = egui::Frame::new()
                 .fill(fill)
                 .stroke(Stroke::new(1.0, stroke))
@@ -746,7 +759,7 @@ fn set_pane(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, s: &DupScan, pane_h:
                             d.keep.insert(g.hash.clone(), i);
                             d.peek = None;
                         }
-                        chip(ui, &(i + 1).to_string(), colors::MUTED, Some(&format!("Key {}", i + 1)));
+                        chip(ui, &(i + 1).to_string(), colors::muted(), Some(&format!("Key {}", i + 1)));
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width() - 240.0);
                             ui.add(egui::Label::new(RichText::new(name_of(&f.rel)).strong()).truncate());
@@ -764,18 +777,18 @@ fn set_pane(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, s: &DupScan, pane_h:
                             if i == g.keep {
                                 info += " · suggested";
                             }
-                            ui.label(RichText::new(info).color(colors::MUTED).small());
+                            ui.label(RichText::new(info).color(colors::muted()).small());
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Show in Explorer").clicked() {
                                 let _ = cs_platform::show_file_in_file_manager(&f.abs);
                             }
                             if off {
-                                chip(ui, "left alone", colors::MUTED, None);
+                                chip(ui, "left alone", colors::muted(), None);
                             } else if is_kept {
-                                chip(ui, "keep", colors::GREEN, None);
+                                chip(ui, "keep", colors::green(), None);
                             } else {
-                                chip(ui, "extra", colors::AMBER, None);
+                                chip(ui, "extra", colors::amber(), None);
                             }
                         });
                     });
@@ -792,7 +805,7 @@ fn set_pane(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, s: &DupScan, pane_h:
         }
         ui.label(
             RichText::new("↑ ↓ previous / next set · 1–9 keep that copy · Space include or leave alone")
-                .color(colors::MUTED)
+                .color(colors::muted())
                 .small(),
         );
     });
@@ -807,8 +820,8 @@ fn decide(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, e
         ui.add_space(4.0);
         let opt = |ui: &mut egui::Ui, on: bool, enabled: bool, add: &mut dyn FnMut(&mut egui::Ui)| -> bool {
             let r = egui::Frame::new()
-                .fill(if on { colors::ACCENT.gamma_multiply(0.15) } else { Color32::TRANSPARENT })
-                .stroke(Stroke::new(1.0, if on { colors::ACCENT } else { colors::CELL_HOVER }))
+                .fill(if on { colors::accent().gamma_multiply(0.15) } else { Color32::TRANSPARENT })
+                .stroke(Stroke::new(1.0, if on { colors::accent() } else { colors::cell_hover() }))
                 .corner_radius(6.0)
                 .inner_margin(10.0)
                 .show(ui, |ui| {
@@ -829,7 +842,7 @@ fn decide(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, e
                     pick = Some(Choice::Move);
                 }
                 ui.label(RichText::new("Move them to a \"duplicates\" folder").strong());
-                chip(ui, "recommended · can be undone", colors::GREEN, None);
+                chip(ui, "recommended · can be undone", colors::green(), None);
             });
             ui.horizontal(|ui| {
                 ui.add_space(26.0);
@@ -856,10 +869,10 @@ fn decide(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, e
                     pick = Some(Choice::Trash);
                 }
                 ui.label(RichText::new("Put them in the Recycle Bin").strong());
-                ui.label(RichText::new(format!("frees {}", bytes(freed))).color(colors::MUTED));
+                ui.label(RichText::new(format!("frees {}", bytes(freed))).color(colors::muted()));
             });
             if let Some(why) = &d.bin_off {
-                ui.label(RichText::new(format!("Not possible here: {why}")).color(colors::MUTED).small());
+                ui.label(RichText::new(format!("Not possible here: {why}")).color(colors::muted()).small());
             }
         }) {
             pick = Some(Choice::Trash);
@@ -871,7 +884,7 @@ fn decide(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, e
                     pick = Some(Choice::Report);
                 }
                 ui.label(RichText::new("Change nothing, just save a list").strong());
-                ui.label(RichText::new("a CSV file that opens in Excel").color(colors::MUTED));
+                ui.label(RichText::new("a CSV file that opens in Excel").color(colors::muted()));
             });
         }) {
             pick = Some(Choice::Report);
@@ -883,12 +896,12 @@ fn decide(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, e
             problem(ui, e);
         }
         if let Some(p) = &d.saved {
-            ui.label(RichText::new(format!("{}  List saved to {}", icons::CHECK, p.display())).color(colors::GREEN));
+            ui.label(RichText::new(format!("{}  List saved to {}", icons::CHECK, p.display())).color(colors::green()));
         }
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Before anything moves, each file is checked again. The copy you keep is never touched.")
-                    .color(colors::MUTED),
+                    .color(colors::muted()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let working = d.phase == Phase::Working;
@@ -905,7 +918,7 @@ fn decide(d: &mut Dups, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, e
                     && (d.choice == Choice::Report || extras > 0)
                     && (d.choice != Choice::Move || !d.target.trim().is_empty());
                 if working {
-                    ui.spinner();
+                    crate::work::wait(ui, crate::work::Tone::Dups, "");
                 }
                 if primary(ui, ok, &label) {
                     d.error = None;
@@ -940,7 +953,7 @@ fn done(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
     page(ui, "dups-done", 820.0, |ui| {
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icons::CHECK_CIRCLE).size(44.0).color(colors::GREEN));
+                ui.label(RichText::new(icons::CHECK_CIRCLE).size(44.0).color(colors::green()));
                 ui.vertical(|ui| {
                     let t = if moved > 0 {
                         format!("{} moved", plural(moved, "extra copy", "extra copies"))
@@ -952,7 +965,7 @@ fn done(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
                     if moved > 0 {
                         sub += &format!(" · now in {}", d.target.trim());
                     }
-                    ui.label(RichText::new(sub).color(colors::MUTED));
+                    ui.label(RichText::new(sub).color(colors::muted()));
                 });
             });
         });
@@ -986,7 +999,7 @@ fn done(d: &mut Dups, app: &mut App, ui: &mut egui::Ui) {
                     d.ask = Some(Ask::Undo);
                 }
                 if d.undoing {
-                    ui.spinner();
+                    crate::work::wait(ui, crate::work::Tone::Dups, "Putting them back …");
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

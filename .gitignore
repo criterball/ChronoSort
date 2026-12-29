@@ -1,9 +1,5 @@
-# Build output (Rust, Vite, Tauri). Rebuilt from source.
+# Build output. Rebuilt from source.
 /target/
-/apps/chronosort-app/dist/
-/apps/chronosort-app/src-tauri/target/
-/apps/chronosort-app/src-tauri/gen/
-node_modules/
 
 # Ready-built programs go to GitHub Releases, never into the repository.
 /dist/

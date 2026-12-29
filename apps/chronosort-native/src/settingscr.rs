@@ -1,16 +1,13 @@
-//! Settings, like the Tauri app's: text size, this computer and the local AI parts (download with progress and
+//! Settings: colours, letters, text size, this computer and the local AI parts (download with progress and
 //! Stop, use a file you already have, delete), the thumbnail cache (size limit, tidy, empty, make thumbnails in
 //! advance), a copy on a USB stick, and the one-time move of an older ChronoSort's files. Everything is saved
 //! in `ChronoSortData\settings\app.json`.
-//!
-//! Not moved over (yet): the colour themes and the font choice of the Tauri app — the native app has one dark
-//! look and the built-in ChronoSort font.
 
 use crate::shell::{self, bytes, card, chip, page};
 use crate::sortflow::plural;
 use crate::{App, bold, colors, icons};
 use cs_ai::{Fit, PackStatus, Tier};
-use egui::{Color32, Key, RichText, Stroke};
+use egui::{Key, RichText, Stroke};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,11 +26,26 @@ const LIMITS: [(u64, &str); 6] =
 pub struct AppPrefs {
     pub zoom: f32,
     pub cache_limit_mb: u64,
+    /// One of `colors::THEMES`, or "system".
+    pub theme: String,
+    /// One of `look::FONTS`; empty: ChronoSort's own.
+    pub font: String,
+    /// Use the colour profile of the screen.
+    pub screen_colours: bool,
+    /// The selected photo is shown large on the other screen.
+    pub second_screen: bool,
 }
 
 impl Default for AppPrefs {
     fn default() -> Self {
-        Self { zoom: 1.0, cache_limit_mb: 2000 }
+        Self {
+            zoom: 1.0,
+            cache_limit_mb: 2000,
+            theme: "dark".into(),
+            font: String::new(),
+            screen_colours: true,
+            second_screen: false,
+        }
     }
 }
 
@@ -162,7 +174,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     page(ui, "settings", 960.0, |ui| {
         ui.label(RichText::new("Settings").font(bold(26.0)));
         ui.add_space(10.0);
+        looks(app, ui);
+        ui.add_space(12.0);
         text_size(app, ui);
+        ui.add_space(12.0);
+        crate::otherscr::show(app, ui);
         ui.add_space(12.0);
         crate::migrate::show(app, ui);
         computer(app, ui);
@@ -170,6 +186,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         models(app, &mut s, ui);
         ui.add_space(12.0);
         thumbs(app, &mut s, ui, &ctx);
+        ui.add_space(12.0);
+        crate::streetscr::show(app, ui);
         ui.add_space(12.0);
         crate::usb::show(app, ui);
         ui.add_space(8.0);
@@ -179,12 +197,66 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                  own folders).",
                 app.data_root.join("settings").display()
             ))
-            .color(colors::MUTED)
+            .color(colors::muted())
             .small(),
         );
     });
     questions(app, &mut s, ui);
     app.settings_scr = s;
+}
+
+/// Colour themes and the letters.
+fn looks(app: &mut App, ui: &mut egui::Ui) {
+    let mut changed = false;
+    card(ui, |ui| {
+        ui.label(RichText::new("Colours").font(bold(18.0)));
+        let system = (colors::SYSTEM, "Like Windows", "Light or dark, as Windows is set");
+        let all = std::iter::once(system).chain(colors::THEMES.iter().map(|t| (t.id, t.name, t.hint)));
+        ui.horizontal_wrapped(|ui| {
+            for (id, name, hint) in all {
+                let on = app.app_prefs.theme == id;
+                let light = ui.ctx().system_theme() == Some(egui::Theme::Light);
+                let r = swatch(ui, &colors::THEMES[colors::pick(id, light, false)], name, on).on_hover_text(hint);
+                if r.clicked() && !on {
+                    app.app_prefs.theme = id.into();
+                    changed = true;
+                }
+            }
+        });
+        ui.label(RichText::new("Photos are always shown large on a dark background.").color(colors::muted()).small());
+        ui.add_space(8.0);
+        ui.label(RichText::new("Letters").font(bold(18.0)));
+        ui.horizontal_wrapped(|ui| {
+            for (id, name) in crate::look::fonts_here() {
+                let on = app.app_prefs.font == *id;
+                let b = egui::Button::new(*name)
+                    .fill(if on { colors::accent().gamma_multiply(0.25) } else { colors::cell() })
+                    .stroke(Stroke::new(1.0, if on { colors::accent() } else { colors::border() }));
+                if ui.add(b).clicked() && !on {
+                    app.app_prefs.font = (*id).into();
+                    crate::look::fonts(ui.ctx(), id);
+                    changed = true;
+                }
+            }
+        });
+    });
+    if changed {
+        crate::settings::save(&app.data_root, "app", &app.app_prefs);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// A theme to click: a small picture of it in its own colours, and its name.
+fn swatch(ui: &mut egui::Ui, t: &colors::Palette, name: &str, on: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(136.0, 92.0), egui::Sense::click());
+    let p = ui.painter();
+    let ring = if on || resp.hovered() { colors::accent() } else { colors::border() };
+    t.sample(p, egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 62.0)).shrink(4.0));
+    p.rect_stroke(r.shrink(1.0), 8.0, Stroke::new(if on { 2.5 } else { 1.0 }, ring), egui::StrokeKind::Inside);
+    let text = if on { format!("{} {name}", icons::CHECK) } else { name.to_string() };
+    p.text(r.center_bottom() - egui::vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, text, bold(14.0), colors::text());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+    resp
 }
 
 fn text_size(app: &mut App, ui: &mut egui::Ui) {
@@ -194,8 +266,8 @@ fn text_size(app: &mut App, ui: &mut egui::Ui) {
             for (k, (label, z)) in SIZES.iter().enumerate() {
                 let on = (app.app_prefs.zoom - z).abs() < 0.01;
                 let b = egui::Button::new(RichText::new(*label).size(13.0 + k as f32 * 2.5))
-                    .fill(if on { colors::ACCENT.gamma_multiply(0.25) } else { colors::CELL })
-                    .stroke(Stroke::new(1.0, if on { colors::ACCENT } else { colors::CELL_HOVER }));
+                    .fill(if on { colors::accent().gamma_multiply(0.25) } else { colors::cell() })
+                    .stroke(Stroke::new(1.0, if on { colors::accent() } else { colors::cell_hover() }));
                 if ui.add(b).clicked() {
                     app.app_prefs.zoom = *z;
                     ui.ctx().set_zoom_factor(*z);
@@ -204,7 +276,7 @@ fn text_size(app: &mut App, ui: &mut egui::Ui) {
             }
         });
         ui.label(
-            RichText::new("Makes everything bigger, including buttons and pictures.").color(colors::MUTED).small(),
+            RichText::new("Makes everything bigger, including buttons and pictures.").color(colors::muted()).small(),
         );
     });
 }
@@ -214,22 +286,22 @@ fn computer(app: &mut App, ui: &mut egui::Ui) {
         ui.label(RichText::new("This computer").font(bold(18.0)));
         let Some(o) = app.ai.overview.clone() else {
             match &app.ai.error {
-                Some(e) => ui.label(RichText::new(e).color(colors::RED)),
-                None => ui.label(RichText::new("Checking this computer…").color(colors::MUTED)),
+                Some(e) => ui.label(RichText::new(e).color(colors::red_text())),
+                None => ui.label(RichText::new("Checking this computer…").color(colors::muted())),
             };
             return;
         };
         egui::Grid::new("pc").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-            ui.label(RichText::new("Memory (RAM)").color(colors::MUTED));
+            ui.label(RichText::new("Memory (RAM)").color(colors::muted()));
             ui.label(RichText::new(o.ram_bytes.map_or("unknown".into(), bytes)).strong());
             ui.end_row();
             if o.gpus.is_empty() {
-                ui.label(RichText::new("Graphics").color(colors::MUTED));
-                ui.label(RichText::new("no graphics card found").color(colors::MUTED));
+                ui.label(RichText::new("Graphics").color(colors::muted()));
+                ui.label(RichText::new("no graphics card found").color(colors::muted()));
                 ui.end_row();
             }
             for g in &o.gpus {
-                ui.label(RichText::new("Graphics").color(colors::MUTED));
+                ui.label(RichText::new("Graphics").color(colors::muted()));
                 let mem = if g.integrated {
                     "built into the processor".to_string()
                 } else if let Some(v) = g.vram_bytes.filter(|&v| v > 0) {
@@ -240,10 +312,10 @@ fn computer(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(RichText::new(format!("{} · {mem}", g.name)).strong());
                 ui.end_row();
             }
-            ui.label(RichText::new("Processor threads").color(colors::MUTED));
+            ui.label(RichText::new("Processor threads").color(colors::muted()));
             ui.label(RichText::new(std::thread::available_parallelism().map_or(1, |n| n.get()).to_string()).strong());
             ui.end_row();
-            ui.label(RichText::new("ChronoSort").color(colors::MUTED));
+            ui.label(RichText::new("ChronoSort").color(colors::muted()));
             ui.label(
                 RichText::new(format!("version {} · {}", env!("CARGO_PKG_VERSION"), cs_platform::platform_info().os))
                     .strong(),
@@ -256,19 +328,19 @@ fn computer(app: &mut App, ui: &mut egui::Ui) {
             Tier::Light => ("Light", "the light models"),
             Tier::Metadata => ("Without AI", "dates from the files only"),
         };
-        egui::Frame::new().fill(colors::CELL).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+        egui::Frame::new().fill(colors::cell()).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 egui::Frame::new()
-                    .fill(colors::ACCENT)
+                    .fill(colors::accent())
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::symmetric(14, 8))
                     .show(ui, |ui| {
-                        ui.label(RichText::new(level).font(bold(15.0)).color(Color32::WHITE));
+                        ui.label(RichText::new(level).font(bold(15.0)).color(colors::on_accent()));
                     });
                 ui.vertical(|ui| {
                     ui.label(RichText::new(format!("Suggested AI level for this PC: {level} ({what})")).strong());
-                    ui.label(RichText::new(&o.assessment.reason).color(colors::MUTED));
+                    ui.label(RichText::new(&o.assessment.reason).color(colors::muted()));
                 });
             });
         });
@@ -307,11 +379,11 @@ fn models(app: &mut App, s: &mut SettingsScr, ui: &mut egui::Ui) {
             RichText::new(
                 "The AI runs on this PC; your photos and videos never leave it. A model only needs to be downloaded once.",
             )
-            .color(colors::MUTED)
+            .color(colors::muted())
             .small(),
         );
         if let Some(n) = &app.ai.note {
-            ui.label(RichText::new(n).color(colors::AMBER));
+            ui.label(RichText::new(n).color(colors::amber()));
         }
         // Everything suggested for this PC that is still missing, smallest first.
         let mut missing: Vec<&cs_app::ai::PackView> =
@@ -320,8 +392,8 @@ fn models(app: &mut App, s: &mut SettingsScr, ui: &mut egui::Ui) {
         if !missing.is_empty() {
             let total: u64 = missing.iter().map(|p| p.approx_bytes).sum();
             egui::Frame::new()
-                .fill(colors::ACCENT.gamma_multiply(0.15))
-                .stroke(Stroke::new(1.0, colors::ACCENT))
+                .fill(colors::accent().gamma_multiply(0.15))
+                .stroke(Stroke::new(1.0, colors::accent()))
                 .corner_radius(6.0)
                 .inner_margin(10.0)
                 .show(ui, |ui| {
@@ -333,7 +405,7 @@ fn models(app: &mut App, s: &mut SettingsScr, ui: &mut egui::Ui) {
                             let names: Vec<&str> = missing.iter().map(|p| p.pack.name.as_str()).collect();
                             ui.label(
                                 RichText::new(format!("{} — about {}", names.join(" · "), bytes(total)))
-                                    .color(colors::MUTED)
+                                    .color(colors::muted())
                                     .small(),
                             );
                         });
@@ -368,18 +440,18 @@ fn models(app: &mut App, s: &mut SettingsScr, ui: &mut egui::Ui) {
                      official llama.cpp releases on GitHub. Every file is checked against its SHA-256 fingerprint before \
                      ChronoSort uses it. Models are stored in",
                 )
-                .color(colors::MUTED)
+                .color(colors::muted())
                 .small(),
             );
             if ui.link(RichText::new(o.models_dir.display().to_string()).monospace().small()).clicked() {
                 let _ = cs_platform::open_in_file_manager(&o.models_dir);
             }
             if let Some(f) = o.free_bytes {
-                ui.label(RichText::new(format!("({} free).", bytes(f))).color(colors::MUTED).small());
+                ui.label(RichText::new(format!("({} free).", bytes(f))).color(colors::muted()).small());
             }
             ui.label(
                 RichText::new("No internet on this PC? Copy the files from a USB stick and use “Use a file I have…”.")
-                    .color(colors::MUTED)
+                    .color(colors::muted())
                     .small(),
             );
         });
@@ -399,7 +471,7 @@ fn pack_card(
 ) {
     let mine = downloading == Some(p.pack.id.as_str());
     egui::Frame::new()
-        .stroke(Stroke::new(if rec { 1.5 } else { 1.0 }, if rec { colors::ACCENT } else { colors::CELL_HOVER }))
+        .stroke(Stroke::new(if rec { 1.5 } else { 1.0 }, if rec { colors::accent() } else { colors::cell_hover() }))
         .corner_radius(6.0)
         .inner_margin(12.0)
         .show(ui, |ui| {
@@ -407,14 +479,14 @@ fn pack_card(
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&p.pack.name).font(bold(15.0)));
                 if rec {
-                    chip(ui, &format!("{}  Suggested for this PC", icons::STAR_FILLED), colors::ACCENT, None);
+                    chip(ui, &format!("{}  Suggested for this PC", icons::STAR_FILLED), colors::accent(), None);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (c, t) = match p.status {
-                        PackStatus::Ready => (colors::GREEN, format!("{}  Ready", icons::CHECK)),
-                        PackStatus::Partial => (colors::AMBER, "Some files still needed".to_string()),
-                        PackStatus::Changed => (colors::RED, "A file was moved or changed".to_string()),
-                        PackStatus::Missing => (colors::MUTED, "Not set up".to_string()),
+                        PackStatus::Ready => (colors::green(), format!("{}  Ready", icons::CHECK)),
+                        PackStatus::Partial => (colors::amber(), "Some files still needed".to_string()),
+                        PackStatus::Changed => (colors::red_text(), "A file was moved or changed".to_string()),
+                        PackStatus::Missing => (colors::muted(), "Not set up".to_string()),
                     };
                     chip(ui, &t, c, None);
                 });
@@ -423,16 +495,16 @@ fn pack_card(
             ui.horizontal(|ui| {
                 let (c, t) = match p.fit {
                     Fit::Cpu if p.pack.vram_gb == 0.0 => {
-                        (colors::GREEN, "Runs on the processor (no graphics card needed)")
+                        (colors::green(), "Runs on the processor (no graphics card needed)")
                     }
-                    Fit::Gpu => (colors::GREEN, "Runs on your graphics card"),
-                    Fit::Cpu => (colors::AMBER, "Runs on the processor (slower)"),
-                    Fit::TooBig => (colors::RED, "Too big for this PC"),
+                    Fit::Gpu => (colors::green(), "Runs on your graphics card"),
+                    Fit::Cpu => (colors::amber(), "Runs on the processor (slower)"),
+                    Fit::TooBig => (colors::red_text(), "Too big for this PC"),
                 };
                 chip(ui, t, c, None);
                 ui.label(
                     RichText::new(format!("{} · licence {}", bytes(p.approx_bytes), p.pack.licence))
-                        .color(colors::MUTED)
+                        .color(colors::muted())
                         .small(),
                 );
             });
@@ -440,7 +512,7 @@ fn pack_card(
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         [150.0, 18.0],
-                        egui::Label::new(RichText::new(role_name(&f.role)).color(colors::MUTED).small()),
+                        egui::Label::new(RichText::new(role_name(&f.role)).color(colors::muted()).small()),
                     );
                     match p.linked.get(&f.role) {
                         Some(path) => {
@@ -455,20 +527,20 @@ fn pack_card(
                                 chip(
                                     ui,
                                     &format!("{}  checked", icons::CHECK),
-                                    colors::GREEN,
+                                    colors::green(),
                                     Some("Size and SHA-256 fingerprint match the checked original"),
                                 );
                             } else {
                                 chip(
                                     ui,
                                     "your own copy",
-                                    colors::AMBER,
+                                    colors::amber(),
                                     Some("Not byte-for-byte the checked file. It may still work."),
                                 );
                             }
                         }
                         None => {
-                            ui.label(RichText::new(&f.name).monospace().small().color(colors::MUTED));
+                            ui.label(RichText::new(&f.name).monospace().small().color(colors::muted()));
                             if !p.pack.unpack
                                 && ui
                                     .add_enabled(downloading.is_none(), egui::Button::new("Use a file I have…").small())
@@ -489,11 +561,21 @@ fn pack_card(
             }
             if mine {
                 let prog = app.ai.progress.clone();
-                egui::Frame::new().fill(colors::CELL).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                egui::Frame::new().fill(colors::cell()).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    let frac =
-                        prog.as_ref().map_or(0.0, |x| if x.total > 0 { x.done as f32 / x.total as f32 } else { 0.0 });
-                    ui.add(egui::ProgressBar::new(frac).animate(prog.is_none()).desired_height(10.0));
+                    let (d, t) = prog.as_ref().map_or((0, 0), |x| (x.done, x.total));
+                    crate::work::strip(
+                        ui,
+                        "ai-download",
+                        &crate::work::Job {
+                            tone: crate::work::Tone::Ai,
+                            title: "",
+                            note: "",
+                            done: d,
+                            total: t,
+                            unit: "",
+                        },
+                    );
                     ui.horizontal(|ui| {
                         let t = match &prog {
                             None => "Connecting to the download server…".to_string(),
@@ -526,7 +608,7 @@ fn pack_card(
                                 RichText::new(
                                     "You can use the rest of ChronoSort meanwhile; the download keeps going.",
                                 )
-                                .color(colors::MUTED)
+                                .color(colors::muted())
                                 .small(),
                             );
                         });
@@ -566,7 +648,7 @@ fn pack_card(
                         }
                     }
                     if downloading.is_some() && !mine {
-                        ui.label(RichText::new("another download is running").color(colors::MUTED).small());
+                        ui.label(RichText::new("another download is running").color(colors::muted()).small());
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -600,7 +682,7 @@ fn thumbs(app: &mut App, s: &mut SettingsScr, ui: &mut egui::Ui, ctx: &egui::Con
                 "ChronoSort keeps small copies of your photos so folders open quickly. They are only copies — removing \
                  them never touches a photo.",
             )
-            .color(colors::MUTED),
+            .color(colors::muted()),
         );
         if let Some((n, b)) = s.cache {
             ui.horizontal(|ui| {
@@ -612,13 +694,13 @@ fn thumbs(app: &mut App, s: &mut SettingsScr, ui: &mut egui::Ui, ctx: &egui::Con
                 });
             });
         }
-        ui.label(RichText::new(dir.display().to_string()).monospace().small().color(colors::MUTED));
+        ui.label(RichText::new(dir.display().to_string()).monospace().small().color(colors::muted()));
         ui.label(
             RichText::new(format!(
                 "{}  Kept next to ChronoSort, so they travel with it (for example on a USB stick).",
                 icons::CHECK
             ))
-            .color(colors::GREEN)
+            .color(colors::green())
             .small(),
         );
         ui.horizontal_wrapped(|ui| {
@@ -657,7 +739,7 @@ fn thumbs(app: &mut App, s: &mut SettingsScr, ui: &mut egui::Ui, ctx: &egui::Con
             RichText::new(
                 "When it grows past this, the thumbnails you have not looked at for the longest time are removed.",
             )
-            .color(colors::MUTED)
+            .color(colors::muted())
             .small(),
         );
         ui.add_space(6.0);
@@ -667,7 +749,7 @@ fn thumbs(app: &mut App, s: &mut SettingsScr, ui: &mut egui::Ui, ctx: &egui::Con
                 "For a big photo collection: make all thumbnails now (for example overnight), so every folder opens \
                  instantly later.",
             )
-            .color(colors::MUTED)
+            .color(colors::muted())
             .small(),
         );
         let busy = s.busy();
@@ -677,13 +759,21 @@ fn thumbs(app: &mut App, s: &mut SettingsScr, ui: &mut egui::Ui, ctx: &egui::Con
             ui.checkbox(&mut s.previews, "Also the large previews for full-screen viewing (uses more room)");
         });
         if let Some((d, t, n)) = &s.prescan {
-            let f = if *t > 0 { *d as f32 / *t as f32 } else { 0.0 };
-            ui.add(egui::ProgressBar::new(f).animate(*t == 0).desired_height(10.0));
-            let txt = if *t > 0 { format!("{d} of {t} · {n}") } else { n.clone() };
-            ui.label(RichText::new(txt).color(colors::MUTED).small());
+            crate::work::strip(
+                ui,
+                "thumbs",
+                &crate::work::Job {
+                    tone: crate::work::Tone::Browse,
+                    title: "",
+                    note: n,
+                    done: *d as u64,
+                    total: *t as u64,
+                    unit: "photos",
+                },
+            );
         }
         if let Some(n) = &s.note {
-            ui.label(RichText::new(n).color(colors::GREEN).small());
+            ui.label(RichText::new(n).color(colors::green()).small());
         }
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -773,8 +863,8 @@ fn questions(app: &mut App, s: &mut SettingsScr, ui: &mut egui::Ui) {
         ui.label(&text);
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            let b =
-                egui::Button::new(RichText::new(format!("  {button}  ")).color(Color32::WHITE)).fill(colors::ACCENT);
+            let b = egui::Button::new(RichText::new(format!("  {button}  ")).color(colors::on_accent()))
+                .fill(colors::accent());
             yes = ui.add(b).clicked();
             no = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
         });

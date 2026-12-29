@@ -20,14 +20,20 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-const STEPS: [&str; 6] = ["Folders", "Overview", "Check", "File names", "Final check", "Copy"];
+const STEPS: [&str; 6] = ["Folders", "Overview", "Check", "File names", "Final check", "Sort"];
 
 /// Naming choices: (title, explanation, pattern; None = the user's own).
-const NAMING: [(&str, &str, Option<&str>); 5] = [
+const NAMING: [(&str, &str, Option<&str>); 7] = [
     ("Keep the original names", "Recommended. If two files share a name, the second gets _1 at the end.", Some("keep")),
     ("Date and time", "Named after when the photo was taken, to the second.", Some("datetime")),
     ("Date + original name", "Easy to sort by name and still recognisable.", Some("{year}-{month}-{day}_{original}")),
     ("Year-month + original name", "Groups a month together.", Some("{year}-{month}_{original}")),
+    (
+        "Folder name and number, where there is no date",
+        "Photos and videos without a date of their own are named after their folder. The others keep their name.",
+        Some("folder"),
+    ),
+    ("Folder name and number, for all", "Every file is named after its folder and numbered.", Some("folder-all")),
     ("My own pattern", "Build a name from the pieces below.", None),
 ];
 
@@ -89,6 +95,13 @@ pub struct SortFlow {
     pub source: String,
     pub dest: String,
     pub moving: bool,
+    /// Sort in place: files are only renamed inside the source folder.
+    here: bool,
+    /// In place: into year folders, or only new names.
+    here_names_only: bool,
+    drop_empty: bool,
+    /// Earlier in-place sorting of this folder that can still be undone: (folder, files).
+    earlier: (String, usize),
     naming_choice: usize,
     template: String,
     months: &'static str,
@@ -138,6 +151,10 @@ impl Default for SortFlow {
             source: String::new(),
             dest: String::new(),
             moving: false,
+            here: false,
+            here_names_only: false,
+            drop_empty: false,
+            earlier: (String::new(), 0),
             naming_choice: 0,
             template: "{year}-{month}-{day}_{original}".into(),
             months: "ask",
@@ -179,6 +196,11 @@ impl Default for SortFlow {
 }
 
 impl SortFlow {
+    /// At work now, and how far (if that is known).
+    pub fn work(&self) -> Option<Option<f32>> {
+        let now = self.running.map(|r| (r.0, r.1)).or(self.analyzing);
+        self.busy().then(|| now.and_then(|(d, t)| (t > 0).then(|| d as f32 / t as f32)))
+    }
     pub fn busy(&self) -> bool {
         self.analyzing.is_some() || self.running.is_some() || self.undoing || self.planning
     }
@@ -186,7 +208,7 @@ impl SortFlow {
         self.lightbox.is_some() || self.big.is_some() || self.confirm_undo
     }
     pub fn in_progress(&self) -> bool {
-        self.analysis.is_some()
+        self.analysis.is_some() && self.report.is_none()
     }
     pub fn state_text(&self) -> Vec<String> {
         let mut v = vec![format!(
@@ -215,7 +237,13 @@ impl SortFlow {
             ));
         }
         if let Some(r) = &self.report {
-            v.push(format!("sort.copied={} sort.failed={} sort.trashed={}", r.copied, r.failed.len(), r.trashed));
+            v.push(format!(
+                "sort.copied={} sort.failed={} sort.trashed={} sort.dirs_removed={}",
+                r.copied,
+                r.failed.len(),
+                r.trashed,
+                r.dirs_removed
+            ));
         }
         if let Some(u) = &self.undone {
             v.push(format!("sort.undone.removed={} sort.undone.restored={}", u.removed, u.restored));
@@ -240,6 +268,18 @@ impl SortFlow {
         }
     }
 
+    /// Where the files end up.
+    fn target(&self) -> &str {
+        if self.here { self.source.trim() } else { self.dest.trim() }
+    }
+    fn place(&self) -> cs_plan::Place {
+        match (self.here, self.here_names_only) {
+            (false, _) => cs_plan::Place::Elsewhere,
+            (true, false) => cs_plan::Place::YearsHere,
+            (true, true) => cs_plan::Place::NamesOnly,
+        }
+    }
+
     fn naming(&self) -> String {
         NAMING[self.naming_choice].2.map(str::to_string).unwrap_or_else(|| self.template.clone())
     }
@@ -251,9 +291,15 @@ impl SortFlow {
     }
 
     fn reset(&mut self) {
-        let keep = (self.source.clone(), self.dest.clone(), self.moving, self.naming_choice, self.template.clone());
-        *self = Self::default();
-        (self.source, self.dest, self.moving, self.naming_choice, self.template) = keep;
+        let old = std::mem::take(self);
+        self.source = old.source;
+        self.dest = old.dest;
+        self.moving = old.moving;
+        self.here = old.here;
+        self.here_names_only = old.here_names_only;
+        self.drop_empty = old.drop_empty;
+        self.naming_choice = old.naming_choice;
+        self.template = old.template;
     }
 
     // ---------------------------------------------------------------- work
@@ -325,6 +371,7 @@ impl SortFlow {
                 }
                 Msg::Undone(r) => {
                     self.undoing = false;
+                    self.earlier = (String::new(), 0);
                     match r {
                         Ok(u) => self.undone = Some(u),
                         Err(e) => self.error = Some(e),
@@ -346,6 +393,11 @@ impl SortFlow {
                     self.ai_error = r.err();
                 }
             }
+        }
+        // Copying asks about documents too, sorting in place leaves them alone.
+        if let Some(a) = self.analysis.as_mut().filter(|a| a.in_place != self.here) {
+            Arc::make_mut(a).set_in_place(self.here);
+            self.plan = None;
         }
         // Remember the decisions a moment after the last change.
         if let (Some(t), Some(a)) = (self.save_due, &self.analysis) {
@@ -396,9 +448,10 @@ impl SortFlow {
         self.error = None;
         let (tx, ctx, gen_) = (self.tx.clone(), ctx.clone(), self.plan_gen);
         let (dest, months, naming, res) =
-            (PathBuf::from(self.dest.trim()), self.months, self.naming(), self.resolutions.clone());
+            (PathBuf::from(self.target()), self.months, self.naming(), self.resolutions.clone());
+        let place = self.place();
         std::thread::spawn(move || {
-            let r = cs_app::sort::make_plan(&a, &dest, months, &naming, &res);
+            let r = cs_app::sort::make_plan(&a, &dest, months, &naming, &res, place);
             let _ = tx.send(Msg::Planned(gen_, Box::new(r)));
             ctx.request_repaint();
         });
@@ -411,8 +464,9 @@ impl SortFlow {
         self.undone = None;
         self.error = None;
         self.running = Some((0, s.files, 0));
+        let (here, drop_empty) = (self.here, self.drop_empty);
         let mode = if self.moving { TransferMode::Move } else { TransferMode::Copy };
-        let (tx, ctx, dest) = (self.tx.clone(), ctx.clone(), PathBuf::from(self.dest.trim()));
+        let (tx, ctx, dest) = (self.tx.clone(), ctx.clone(), PathBuf::from(self.target()));
         std::thread::spawn(move || {
             let (tx2, c2) = (tx.clone(), ctx.clone());
             let last = std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
@@ -425,7 +479,11 @@ impl SortFlow {
                     c2.request_repaint();
                 }
             });
-            let r = cs_app::sort::run(&a.source, &dest, &plan, mode, 4, progress);
+            let r = if here {
+                cs_app::sort::run_in_place(&a.source, &plan, drop_empty, progress)
+            } else {
+                cs_app::sort::run(&a.source, &dest, &plan, mode, 4, progress)
+            };
             let _ = tx.send(Msg::RunDone(r));
             ctx.request_repaint();
         });
@@ -433,7 +491,7 @@ impl SortFlow {
 
     fn start_undo(&mut self, ctx: &egui::Context) {
         self.undoing = true;
-        let (tx, ctx, dest) = (self.tx.clone(), ctx.clone(), PathBuf::from(self.dest.trim()));
+        let (tx, ctx, dest) = (self.tx.clone(), ctx.clone(), PathBuf::from(self.target()));
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Undone(cs_app::sort::undo(&dest)));
             ctx.request_repaint();
@@ -518,7 +576,7 @@ impl SortFlow {
             for p in &g.people {
                 out.push((
                     format!("{} (born {}) is in this photo: not before {}", p.name, p.born, p.born),
-                    colors::ACCENT,
+                    colors::accent(),
                     "Recognised from the people you named. A photo cannot be older than the people in it.".into(),
                     false,
                 ));
@@ -528,7 +586,7 @@ impl SortFlow {
             if let Some(d) = &g.date_stamp {
                 out.push((
                     format!("Printed date {d}"),
-                    colors::TEXT,
+                    colors::text(),
                     "The AI read a date printed in the picture. Check it on the large preview.".into(),
                     false,
                 ));
@@ -540,7 +598,7 @@ impl SortFlow {
             };
             out.push((
                 format!("AI ≈ {}{range}", g.best_year),
-                colors::AMBER,
+                colors::amber(),
                 format!("The local AI's estimate: {}", g.clues.join("; ")),
                 false,
             ));
@@ -554,7 +612,7 @@ impl SortFlow {
             if !seen.insert(format!("{label}{}", e.date.year)) {
                 continue;
             }
-            let c = if e.weight >= 0.75 { colors::ACCENT } else { colors::TEXT };
+            let c = if e.weight >= 0.75 { colors::accent() } else { colors::text() };
             out.push((format!("{label} {}", e.date.year), c, e.note.clone(), e.weight <= 0.1));
         }
         out.truncate(max);
@@ -627,7 +685,7 @@ fn steps_bar(s: &mut SortFlow, ui: &mut egui::Ui) {
         0
     };
     let locked = s.busy() || s.step == 5;
-    egui::Frame::new().fill(colors::PANEL).inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
+    egui::Frame::new().fill(colors::panel()).inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let total: f32 = 6.0 * 140.0;
@@ -637,11 +695,11 @@ fn steps_bar(s: &mut SortFlow, ui: &mut egui::Ui) {
                 let on = i == s.step;
                 let num = if done { icons::CHECK.to_string() } else { (i + 1).to_string() };
                 let c = if on {
-                    colors::TEXT
+                    colors::text()
                 } else if done {
-                    colors::GREEN
+                    colors::green()
                 } else {
-                    colors::MUTED
+                    colors::muted()
                 };
                 let enabled = i <= max && (!locked || i == s.step);
                 let b = egui::Button::new(RichText::new(format!("{num}  {label}")).color(c).font(if on {
@@ -649,7 +707,7 @@ fn steps_bar(s: &mut SortFlow, ui: &mut egui::Ui) {
                 } else {
                     FontId::proportional(15.0)
                 }))
-                .fill(if on { colors::CELL } else { Color32::TRANSPARENT })
+                .fill(if on { colors::cell() } else { Color32::TRANSPARENT })
                 .frame(on);
                 if ui.add_enabled(enabled, b).clicked() && !on {
                     s.step = i;
@@ -658,7 +716,7 @@ fn steps_bar(s: &mut SortFlow, ui: &mut egui::Ui) {
                     }
                 }
                 if i < 5 {
-                    ui.label(RichText::new("—").color(colors::CELL_HOVER));
+                    ui.label(RichText::new("—").color(colors::cell_hover()));
                 }
             }
         });
@@ -668,14 +726,14 @@ fn steps_bar(s: &mut SortFlow, ui: &mut egui::Ui) {
 fn problem(ui: &mut egui::Ui, text: &str) {
     egui::Frame::new().fill(colors::RED.gamma_multiply(0.2)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(text).color(Color32::from_rgb(0xff, 0x9a, 0x9a)));
+        ui.label(RichText::new(text).color(colors::red_text()));
     });
 }
 
 fn heading(ui: &mut egui::Ui, title: &str, sub: &str) {
     ui.label(RichText::new(title).font(bold(26.0)));
     if !sub.is_empty() {
-        ui.label(RichText::new(sub).color(colors::MUTED));
+        ui.label(RichText::new(sub).color(colors::muted()));
     }
     ui.add_space(12.0);
 }
@@ -689,46 +747,129 @@ fn setup(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
             "ChronoSort reads dates from EXIF, video data, sidecars, file and folder names, and asks you when it is \
              unsure. Your originals are never changed in copy mode.",
         );
+        if let Some((d, t)) = s.analyzing {
+            let note = format!("{}. Only reading, nothing is written yet.", s.source.trim());
+            crate::work::panel(
+                ui,
+                "sort-look",
+                &crate::work::Job {
+                    tone: crate::work::Tone::Sort,
+                    title: "Looking at your photos",
+                    note: &note,
+                    done: d as u64,
+                    total: t as u64,
+                    unit: "files",
+                },
+                false,
+            );
+            return;
+        }
         card(ui, |ui| {
             ui.label(RichText::new("1. Where are your photos now?").font(bold(15.0)));
             shell::folder_row(ui, "sort-src", &mut s.source, "Folder with your photos");
             ui.add_space(14.0);
-            ui.label(RichText::new("2. Where should the sorted copy go?").font(bold(15.0)));
-            shell::folder_row(ui, "sort-dst", &mut s.dest, "Where the sorted copy goes");
-            ui.label(
-                RichText::new("Year folders like 2005 are created here. Running again later only adds what is new.")
-                    .color(colors::MUTED)
-                    .small(),
-            );
-            ui.add_space(14.0);
-            ui.label(RichText::new("3. Copy or move?").font(bold(15.0)));
-            for (mv, title, text) in [
-                (false, "Copy", "Originals stay exactly as they are (recommended)"),
-                (true, "Move", "Originals go to the Recycle Bin only after a verified copy"),
+            ui.label(RichText::new("2. Copy, move, or sort in place?").font(bold(15.0)));
+            for (mv, here, title, text) in [
+                (false, false, "Copy", "Originals stay exactly as they are (recommended)"),
+                (true, false, "Move", "Originals go to the Recycle Bin only after a verified copy"),
+                (false, true, "Sort in place", "Files stay in this folder and are only renamed: quick, no extra room"),
             ] {
-                let on = s.moving == mv;
+                let on = s.moving == mv && s.here == here;
                 let mut dot = false;
                 let r = egui::Frame::new()
-                    .stroke(Stroke::new(1.0, if on { colors::ACCENT } else { colors::CELL_HOVER }))
-                    .fill(if on { colors::ACCENT.gamma_multiply(0.15) } else { Color32::TRANSPARENT })
+                    .stroke(Stroke::new(1.0, if on { colors::accent() } else { colors::cell_hover() }))
+                    .fill(if on { colors::accent().gamma_multiply(0.15) } else { Color32::TRANSPARENT })
                     .corner_radius(6.0)
                     .inner_margin(10.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             dot = ui.radio(on, "").clicked();
-                            ui.add_sized([70.0, 20.0], egui::Label::new(RichText::new(title).font(bold(15.0))));
-                            ui.label(RichText::new(text).color(colors::MUTED));
+                            ui.add_sized([110.0, 20.0], egui::Label::new(RichText::new(title).font(bold(15.0))));
+                            ui.label(RichText::new(text).color(colors::muted()));
                         });
                     })
                     .response
                     .interact(Sense::click());
                 if r.clicked() || dot {
                     s.moving = mv;
+                    s.here = here;
                 }
                 ui.add_space(4.0);
             }
-            let nested = cs_app::sort::same_or_nested(&s.source, &s.dest);
+            ui.add_space(10.0);
+            let mut unfit = None;
+            if s.here {
+                ui.label(RichText::new("3. What should happen in this folder?").font(bold(15.0)));
+                ui.radio_value(
+                    &mut s.here_names_only,
+                    false,
+                    "Sort everything into year folders (2005, 2006 …) made here",
+                );
+                ui.radio_value(&mut s.here_names_only, true, "Only give new names; every file stays in its folder");
+                ui.add_space(4.0);
+                ui.add_enabled(
+                    !s.here_names_only,
+                    egui::Checkbox::new(&mut s.drop_empty, "Remove folders that are empty afterwards"),
+                )
+                .on_hover_text("Only folders this sorting emptied. Undo makes them again.");
+                ui.label(
+                    RichText::new(
+                        "Nothing is copied, replaced or thrown away. You see every new name before it starts, and Undo \
+                         puts everything back where it was.",
+                    )
+                    .color(colors::muted())
+                    .small(),
+                );
+                if !s.source.trim().is_empty() {
+                    unfit = cs_app::sort::in_place_problem(std::path::Path::new(s.source.trim()));
+                }
+            } else {
+                ui.label(RichText::new("3. Where should the sorted copy go?").font(bold(15.0)));
+                shell::folder_row(ui, "sort-dst", &mut s.dest, "Where the sorted copy goes");
+                ui.label(
+                    RichText::new(
+                        "Year folders like 2005 are created here. Running again later only adds what is new.",
+                    )
+                    .color(colors::muted())
+                    .small(),
+                );
+            }
+            if s.here && !s.undoing && s.running.is_none() {
+                let src = s.source.trim().to_string();
+                if s.earlier.0 != src {
+                    let n =
+                        if src.is_empty() { 0 } else { cs_app::sort::undoable_in_place(std::path::Path::new(&src)) };
+                    s.earlier = (src, n);
+                }
+            }
+            if s.here && s.earlier.1 > 0 {
+                ui.add_space(8.0);
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let n = plural(s.earlier.1, "file was", "files were");
+                        ui.label(format!("This folder was sorted in place before: {n} renamed."));
+                        if ui.button("Undo that sorting…").clicked() {
+                            s.confirm_undo = true;
+                        }
+                    });
+                });
+            }
+            if s.undoing {
+                crate::work::wait(ui, crate::work::Tone::Sort, "Undoing …");
+            }
+            if s.here
+                && let Some(u) = &s.undone
+            {
+                undone_card(ui, u, true);
+            }
+            if s.moving && !s.source.trim().is_empty() {
+                unfit = cs_app::sort::move_problem(std::path::Path::new(s.source.trim()), 0);
+            }
+            if let Some(e) = &unfit {
+                problem(ui, e);
+            }
+            let nested = !s.here && cs_app::sort::same_or_nested(&s.source, &s.dest);
             if nested {
                 problem(ui, "The destination must not be inside the source folder (or the other way round).");
             }
@@ -737,24 +878,13 @@ fn setup(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                if let Some((d, t)) = s.analyzing {
-                    ui.vertical(|ui| {
-                        ui.set_width(420.0);
-                        let f = if t > 0 { d as f32 / t as f32 } else { 0.0 };
-                        ui.add(egui::ProgressBar::new(f).animate(t == 0).desired_height(10.0));
-                        let total = if t > 0 { t.to_string() } else { "…".into() };
-                        ui.label(
-                            RichText::new(format!("Reading {d} of {total} files (read-only)")).color(colors::MUTED),
-                        );
-                    });
-                } else {
-                    ui.label(
-                        RichText::new("This step only reads your files. Nothing is written yet.").color(colors::MUTED),
-                    );
-                }
+                ui.label(
+                    RichText::new("This step only reads your files. Nothing is written yet.").color(colors::muted()),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let ready = !s.source.trim().is_empty()
-                        && !s.dest.trim().is_empty()
+                        && !s.target().is_empty()
+                        && unfit.is_none()
                         && !nested
                         && s.analyzing.is_none()
                         && std::path::Path::new(s.source.trim()).is_dir();
@@ -775,11 +905,12 @@ fn overview(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
         let w = (ui.available_width() - 36.0) / 4.0;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            stat(ui, w, &a.total.to_string(), "files found", "photos, videos and sidecars", colors::TEXT);
-            stat(ui, w, &auto.to_string(), "dated with confidence", "sorted automatically", colors::GREEN);
-            let c = if a.review.is_empty() { colors::TEXT } else { colors::AMBER };
+            stat(ui, w, &a.total.to_string(), "files found", "photos, videos and sidecars", colors::text());
+            stat(ui, w, &auto.to_string(), "dated with confidence", "sorted automatically", colors::green());
+            let c = if a.review.is_empty() { colors::text() } else { colors::amber() };
             stat(ui, w, &a.review.len().to_string(), "need your check", "the date is uncertain", c);
-            stat(ui, w, &a.duplicates.to_string(), "exact duplicates", "copied only once", colors::TEXT);
+            let note = if s.here { "sorted like the others" } else { "copied only once" };
+            stat(ui, w, &a.duplicates.to_string(), "exact duplicates", note, colors::text());
         });
         ui.add_space(14.0);
         if !a.auto_by_year.is_empty() {
@@ -790,7 +921,7 @@ fn overview(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
             chip(
                 ui,
                 &format!("{} skipped (thumbs.db, .DS_Store …)", plural(a.junk, "system file", "system files")),
-                colors::MUTED,
+                colors::muted(),
                 None,
             );
             if !a.errors.is_empty() {
@@ -799,7 +930,7 @@ fn overview(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
                     plural(a.errors.len(), "file could not be read", "files could not be read"),
                     if s.show_errors { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN }
                 );
-                if ui.add(egui::Button::new(RichText::new(t).color(colors::RED)).frame(false)).clicked() {
+                if ui.add(egui::Button::new(RichText::new(t).color(colors::red_text())).frame(false)).clicked() {
                     s.show_errors = !s.show_errors;
                 }
             }
@@ -813,22 +944,55 @@ fn overview(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
                 });
             });
         }
+        let from_folders: Vec<(String, i16)> =
+            cs_app::sort::years_from_folders(&a).into_iter().filter(|(r, _)| !s.resolutions.contains_key(r)).collect();
+        if !from_folders.is_empty() {
+            ui.add_space(10.0);
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icons::FOLDER).size(26.0).color(colors::folder()));
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 250.0).max(200.0));
+                        let n = plural(from_folders.len(), "file has", "files have");
+                        ui.label(
+                            RichText::new(format!("{n} no sure date, but the folder tells the year")).font(bold(15.0)),
+                        );
+                        let (r, y) = &from_folders[0];
+                        ui.label(
+                            RichText::new(format!(
+                                "For example “{}”: {y}. Nothing in these files says otherwise.",
+                                folder_of(r)
+                            ))
+                            .color(colors::muted()),
+                        );
+                    });
+                    if shell::accent(ui, true, "Use the folders' years") {
+                        for (r, y) in &from_folders {
+                            s.set_year(r, Some(*y));
+                        }
+                    }
+                });
+            });
+        }
+        let open = a.review_items().filter(|i| !s.resolutions.contains_key(&i.rel_path)).count();
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            let next = if a.review.is_empty() {
+            let next = if open == 0 && !a.review.is_empty() {
+                "Every file has a year now.".to_string()
+            } else if a.review.is_empty() {
                 "Every file has a reliable date.".to_string()
             } else {
-                format!("Next: look at the {} with an uncertain date.", plural(a.review.len(), "file", "files"))
+                format!("Next: look at the {} with an uncertain date.", plural(open, "file", "files"))
             };
-            ui.label(RichText::new(next).color(colors::MUTED));
+            ui.label(RichText::new(next).color(colors::muted()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if a.review.is_empty() {
+                let label = if open == 0 {
                     format!("Continue to file names {}", icons::CHEVRON_RIGHT)
                 } else {
-                    format!("Check {} {}", plural(a.review.len(), "file", "files"), icons::CHEVRON_RIGHT)
+                    format!("Check {} {}", plural(open, "file", "files"), icons::CHEVRON_RIGHT)
                 };
                 if primary(ui, true, &label) {
-                    s.step = if a.review.is_empty() { 3 } else { 2 };
+                    s.step = if open == 0 { 3 } else { 2 };
                 }
                 if ui
                     .button(format!("{}  Find the faces in these photos", icons::FACE))
@@ -850,7 +1014,7 @@ fn year_chart(ui: &mut egui::Ui, years: &BTreeMap<i16, usize>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Photos and videos per year").font(bold(16.0)));
         if let (Some(a), Some(b)) = (years.keys().next(), years.keys().next_back()) {
-            ui.label(RichText::new(format!("{a} – {b}")).color(colors::MUTED));
+            ui.label(RichText::new(format!("{a} – {b}")).color(colors::muted()));
         }
     });
     let max = years.values().copied().max().unwrap_or(1).max(1) as f32;
@@ -863,20 +1027,20 @@ fn year_chart(ui: &mut egui::Ui, years: &BTreeMap<i16, usize>) {
                 let bar =
                     egui::Rect::from_min_size(egui::pos2(r.center().x - 11.0, r.bottom() - 18.0 - h), vec2(22.0, h));
                 let p = ui.painter();
-                p.rect_filled(bar, 3.0, colors::ACCENT.gamma_multiply(0.85));
+                p.rect_filled(bar, 3.0, colors::accent().gamma_multiply(0.85));
                 p.text(
                     bar.center_top() - vec2(0.0, 2.0),
                     Align2::CENTER_BOTTOM,
                     n.to_string(),
                     FontId::proportional(11.0),
-                    colors::MUTED,
+                    colors::muted(),
                 );
                 p.text(
                     r.center_bottom(),
                     Align2::CENTER_BOTTOM,
                     y.to_string(),
                     FontId::proportional(11.5),
-                    colors::MUTED,
+                    colors::muted(),
                 );
                 resp.on_hover_text(format!("{} in {y}", plural(*n, "file", "files")));
             }
@@ -911,8 +1075,12 @@ fn review(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
                         .font(bold(26.0)),
                 );
                 ui.label(
-                    RichText::new("Confirm a year, or leave a file open: open files are not copied this time.")
-                        .color(colors::MUTED),
+                    RichText::new(if s.here {
+                        "Confirm a year, or leave a file open: open files stay where they are."
+                    } else {
+                        "Confirm a year, or leave a file open: open files are not copied this time."
+                    })
+                    .color(colors::muted()),
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -937,7 +1105,7 @@ fn review(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
         });
         ui.add_space(8.0);
         if !s.restored.is_empty() {
-            ui.label(RichText::new(format!("{}  {}", icons::CHECK, s.restored)).color(colors::GREEN));
+            ui.label(RichText::new(format!("{}  {}", icons::CHECK, s.restored)).color(colors::green()));
             ui.add_space(6.0);
         }
         if total > 0 {
@@ -947,7 +1115,7 @@ fn review(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
             card(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new("Nothing to check").font(bold(20.0)));
-                    ui.label(RichText::new("Every file has a reliable date.").color(colors::MUTED));
+                    ui.label(RichText::new("Every file has a reliable date.").color(colors::muted()));
                 });
             });
         }
@@ -1033,7 +1201,7 @@ fn group_block(
     ui.horizontal(|ui| {
         ui.set_width(w);
         ui.add(egui::Label::new(RichText::new(folder).monospace().strong()).truncate()).on_hover_text(folder);
-        ui.label(RichText::new(plural(items.len(), "file", "files")).color(colors::MUTED));
+        ui.label(RichText::new(plural(items.len(), "file", "files")).color(colors::muted()));
         if items.len() > 1 {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let txt = s.group_year.entry(folder.to_string()).or_default();
@@ -1091,26 +1259,21 @@ fn ai_bar(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Contex
                         "The AI on this PC looks at each open photo (a printed date, the kind of print, clothes, cars …) \
                          and suggests a year. Your photos never leave this PC. You still decide.",
                     )
-                    .color(colors::MUTED),
+                    .color(colors::muted()),
                 );
                 match s.ai_phase {
                     AiPhase::Starting => {
-                        ui.add(egui::ProgressBar::new(0.0).animate(true).desired_width(420.0).desired_height(8.0));
-                        ui.label(
-                            RichText::new("Starting the AI (loading the model into memory) … this can take up to a minute.")
-                                .color(colors::MUTED),
-                        );
+                        let note = "Starting the AI (loading the model into memory), this can take up to a minute";
+                        crate::work::strip(ui, "sort-ai", &crate::work::Job { tone: crate::work::Tone::Ai, title: "", note, done: 0, total: 0, unit: "photos" });
                     }
                     AiPhase::Running => {
                         let (d, t) = s.ai_done;
-                        let f = if t > 0 { d as f32 / t as f32 } else { 0.0 };
-                        ui.add(egui::ProgressBar::new(f).animate(d == 0).desired_width(420.0).desired_height(8.0));
-                        ui.label(RichText::new(format!("Looked at {d} of {t} photos")).color(colors::MUTED));
+                        crate::work::strip(ui, "sort-ai", &crate::work::Job { tone: crate::work::Tone::Ai, title: "", note: "The AI is looking", done: d as u64, total: t as u64, unit: "photos" });
                     }
                     AiPhase::Done => {
                         ui.label(
                             RichText::new(format!("{}  Done. The AI's years are shown as “AI ≈” on each photo.", icons::CHECK))
-                                .color(colors::GREEN),
+                                .color(colors::green()),
                         );
                     }
                     AiPhase::Idle => {}
@@ -1145,13 +1308,13 @@ fn ai_bar(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, ctx: &egui::Contex
 fn review_card(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, a: &Analysis, it: &ItemReport) -> bool {
     let done = s.resolutions.get(&it.rel_path).copied();
     let mut open = false;
-    let stroke = if done.is_some() { colors::GREEN } else { colors::CELL_HOVER };
+    let stroke = if done.is_some() { colors::green() } else { colors::cell_hover() };
     ui.allocate_ui_with_layout(vec2(250.0, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-        egui::Frame::new().fill(colors::PANEL).stroke(Stroke::new(1.5, stroke)).corner_radius(10.0).show(ui, |ui| {
+        egui::Frame::new().fill(colors::panel()).stroke(Stroke::new(1.5, stroke)).corner_radius(10.0).show(ui, |ui| {
             ui.set_width(250.0);
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let (rect, r) = ui.allocate_exact_size(vec2(250.0, 170.0), Sense::click());
-            ui.painter().rect_filled(rect, egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, colors::CELL);
+            ui.painter().rect_filled(rect, egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, colors::cell());
             let shown =
                 a.abs(&it.rel_path).is_some_and(|p| shell::thumb(app, ui, &p, cs_thumb::DEFAULT_SIZE, rect, true));
             if !shown {
@@ -1160,7 +1323,7 @@ fn review_card(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, a: &Analysis,
                 } else {
                     it.format.to_uppercase()
                 };
-                ui.painter().text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(15.0), colors::MUTED);
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(15.0), colors::muted());
             } else if it.kind == MediaKind::Video {
                 ui.painter().circle_filled(rect.center(), 22.0, Color32::from_black_alpha(140));
                 ui.painter().text(
@@ -1198,12 +1361,12 @@ fn review_card(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, a: &Analysis,
                 ui.add(egui::Label::new(RichText::new(name_of(&it.rel_path)).strong()).truncate())
                     .on_hover_text(&it.rel_path);
                 if let Decision::Review { reason, .. } = &it.decision {
-                    ui.add(egui::Label::new(RichText::new(reason).color(colors::MUTED).small()).wrap());
+                    ui.add(egui::Label::new(RichText::new(reason).color(colors::muted()).small()).wrap());
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                     for (label, c, note, distrusted) in s.evidence(it, 4) {
-                        let c = if distrusted { colors::MUTED } else { c };
+                        let c = if distrusted { colors::muted() } else { c };
                         let label = if distrusted { format!("{label} (not trusted)") } else { label };
                         chip(ui, &label, c, Some(&note));
                     }
@@ -1231,7 +1394,7 @@ fn year_row(s: &mut SortFlow, ui: &mut egui::Ui, it: &ItemReport, done: Option<i
             }
         }
         if let Some(y) = done {
-            chip(ui, &format!("{}  {y}", icons::CHECK), colors::GREEN, None);
+            chip(ui, &format!("{}  {y}", icons::CHECK), colors::green(), None);
             if ui.small_button("Undo").clicked() {
                 s.set_year(&it.rel_path, None);
             }
@@ -1270,7 +1433,7 @@ fn lightbox(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
                 } else {
                     "Loading the preview…"
                 };
-                ui.painter().text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(15.0), colors::MUTED);
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(15.0), colors::muted());
             }
             for (d, icon, x) in
                 [(-1isize, icons::CHEVRON_LEFT, rect.left() + 30.0), (1, icons::CHEVRON_RIGHT, rect.right() - 30.0)]
@@ -1295,7 +1458,7 @@ fn lightbox(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
             ui.vertical(|ui| {
                 ui.set_width(320.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} of {}", i + 1, list.len())).color(colors::MUTED));
+                    ui.label(RichText::new(format!("{} of {}", i + 1, list.len())).color(colors::muted()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(format!("{}  Close", icons::CLOSE)).on_hover_text("Esc").clicked() {
                             close = true;
@@ -1303,16 +1466,16 @@ fn lightbox(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
                     });
                 });
                 ui.label(RichText::new(name_of(&it.rel_path)).font(bold(20.0)));
-                ui.label(RichText::new(folder_of(&it.rel_path)).monospace().color(colors::MUTED));
+                ui.label(RichText::new(folder_of(&it.rel_path)).monospace().color(colors::muted()));
                 if it.flags.iter().any(|f| f.starts_with("damaged")) {
-                    chip(ui, "damaged file", colors::RED, None);
+                    chip(ui, "damaged file", colors::red_text(), None);
                 }
                 if let Decision::Review { reason, .. } = &it.decision {
                     ui.label(reason);
                 }
                 ui.horizontal_wrapped(|ui| {
                     for (label, c, note, distrusted) in s.evidence(it, 20) {
-                        let c = if distrusted { colors::MUTED } else { c };
+                        let c = if distrusted { colors::muted() } else { c };
                         chip(ui, &label, c, Some(&note));
                     }
                 });
@@ -1336,13 +1499,13 @@ fn lightbox(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
                 if let Some(y) = sug {
                     ui.label(
                         RichText::new(format!("Enter takes the suggestion ({y}) when the box is empty."))
-                            .color(colors::MUTED)
+                            .color(colors::muted())
                             .small(),
                     );
                 }
                 if let Some(y) = s.resolutions.get(&it.rel_path).copied() {
                     ui.horizontal(|ui| {
-                        chip(ui, &format!("{}  {y} confirmed", icons::CHECK), colors::GREEN, None);
+                        chip(ui, &format!("{}  {y} confirmed", icons::CHECK), colors::green(), None);
                         if ui.small_button("Undo").clicked() {
                             let rel = it.rel_path.clone();
                             s.set_year(&rel, None);
@@ -1353,7 +1516,7 @@ fn lightbox(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
                 ui.add_space(10.0);
                 ui.label(
                     RichText::new("← / → previous / next · Enter confirm and go on · Esc close")
-                        .color(colors::MUTED)
+                        .color(colors::muted())
                         .small(),
                 );
             });
@@ -1418,8 +1581,8 @@ fn naming(s: &mut SortFlow, ui: &mut egui::Ui) {
             let on = s.naming_choice == k;
             let mut dot = false;
             let r = egui::Frame::new()
-                .fill(if on { colors::ACCENT.gamma_multiply(0.15) } else { colors::PANEL })
-                .stroke(Stroke::new(1.5, if on { colors::ACCENT } else { colors::CELL_HOVER }))
+                .fill(if on { colors::accent().gamma_multiply(0.15) } else { colors::panel() })
+                .stroke(Stroke::new(1.5, if on { colors::accent() } else { colors::cell_hover() }))
                 .corner_radius(10.0)
                 .inner_margin(14.0)
                 .show(ui, |ui| {
@@ -1429,13 +1592,15 @@ fn naming(s: &mut SortFlow, ui: &mut egui::Ui) {
                         ui.vertical(|ui| {
                             ui.set_width(280.0);
                             ui.label(RichText::new(*title).font(bold(15.0)));
-                            ui.label(RichText::new(*text).color(colors::MUTED).small());
+                            ui.label(RichText::new(*text).color(colors::muted()).small());
                         });
                         ui.vertical(|ui| {
                             if k == NAMING.len() - 1 {
                                 if !on {
                                     ui.label(
-                                        RichText::new(format!("e.g. {}", s.template)).monospace().color(colors::MUTED),
+                                        RichText::new(format!("e.g. {}", s.template))
+                                            .monospace()
+                                            .color(colors::muted()),
                                     );
                                 }
                             } else {
@@ -1464,7 +1629,7 @@ fn naming(s: &mut SortFlow, ui: &mut egui::Ui) {
                     .desired_width(f32::INFINITY);
                 let r = ui.add(te);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Add:").color(colors::MUTED));
+                    ui.label(RichText::new("Add:").color(colors::muted()));
                     for (tok, label) in TOKENS {
                         if ui.small_button(label).on_hover_text(format!("Insert {tok}")).clicked() {
                             // Insert at the cursor if the box had one, else at the end.
@@ -1481,7 +1646,7 @@ fn naming(s: &mut SortFlow, ui: &mut egui::Ui) {
                     Err(e) => problem(ui, &format!("{}  {e}", icons::CLOSE)),
                     Ok(ex) => {
                         ui.label(
-                            RichText::new(format!("{}  This pattern is fine.", icons::CHECK)).color(colors::GREEN),
+                            RichText::new(format!("{}  This pattern is fine.", icons::CHECK)).color(colors::green()),
                         );
                         for (from, to) in ex {
                             ui.label(RichText::new(format!("{from} → {to}")).monospace().small());
@@ -1493,7 +1658,7 @@ fn naming(s: &mut SortFlow, ui: &mut egui::Ui) {
                         "Rules: must contain the original name or the full date and time (down to the second), at most \
                          80 characters, and none of / \\ : * ? \" < > |. The file extension is added automatically.",
                     )
-                    .color(colors::MUTED)
+                    .color(colors::muted())
                     .small(),
                 );
             });
@@ -1533,27 +1698,31 @@ fn final_check(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
             return;
         }
         let Some((_, p)) = s.plan.clone() else {
-            ui.add_space(40.0);
-            ui.vertical_centered(|ui| {
-                ui.add(egui::ProgressBar::new(0.0).animate(true).desired_width(520.0).desired_height(8.0));
-                ui.label(
-                    RichText::new(
-                        "Planning … checking what is already in the destination folder. A big destination can take a few minutes.",
-                    )
-                    .color(colors::MUTED),
-                );
-            });
+            let note = "Checking what is already in the destination. A big one can take a few minutes.";
+            crate::work::panel(
+                ui,
+                "sort-plan",
+                &crate::work::Job {
+                    tone: crate::work::Tone::Sort,
+                    title: "Planning",
+                    note,
+                    done: 0,
+                    total: 0,
+                    unit: "files",
+                },
+                false,
+            );
             return;
         };
         if !p.ready {
             card(ui, |ui| {
                 ui.label(RichText::new("Your source is already organised into month folders").font(bold(20.0)));
-                ui.label(RichText::new("For example:").color(colors::MUTED));
+                ui.label(RichText::new("For example:").color(colors::muted()));
                 for (f, n) in p.month_folders.iter().take(8) {
                     ui.label(RichText::new(format!("•  {f}  ({})", plural(*n, "file", "files"))).monospace());
                 }
                 if p.month_folders.len() > 8 {
-                    ui.label(RichText::new(format!("… and {} more", p.month_folders.len() - 8)).color(colors::MUTED));
+                    ui.label(RichText::new(format!("… and {} more", p.month_folders.len() - 8)).color(colors::muted()));
                 }
                 ui.add_space(8.0);
                 ui.label("How should these be sorted?");
@@ -1564,8 +1733,8 @@ fn final_check(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
                     ] {
                         let mut job = egui::text::LayoutJob::default();
                         for (t, f, c) in [
-                            (format!("{title}\n"), bold(15.0), colors::TEXT),
-                            (ex.to_string(), FontId::monospace(13.0), colors::MUTED),
+                            (format!("{title}\n"), bold(15.0), colors::text()),
+                            (ex.to_string(), FontId::monospace(13.0), colors::muted()),
                         ] {
                             job.append(&t, 0.0, egui::TextFormat::simple(f, c));
                         }
@@ -1581,16 +1750,20 @@ fn final_check(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
         }
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(RichText::new("FINAL CHECK").color(colors::ACCENT).font(bold(12.0)));
+                ui.label(RichText::new("FINAL CHECK").color(colors::accent()).font(bold(12.0)));
                 ui.label(RichText::new(format!("{} files · {}", p.files, bytes(p.total_bytes))).font(bold(26.0)));
                 ui.label(
                     RichText::new(format!(
-                        "will be {} into {} year folders in {}",
-                        if s.moving { "moved" } else { "copied" },
-                        p.per_year.len(),
-                        s.dest.trim()
+                        "{} in {}",
+                        match (s.here, s.here_names_only) {
+                            (true, true) => "get a new name; they stay in their folders".to_string(),
+                            (true, false) => format!("go into {} year folders", p.per_year.len()),
+                            _ if s.moving => format!("will be moved into {} year folders", p.per_year.len()),
+                            _ => format!("will be copied into {} year folders", p.per_year.len()),
+                        },
+                        s.target()
                     ))
-                    .color(colors::MUTED),
+                    .color(colors::muted()),
                 );
             });
             if s.months != "ask" {
@@ -1606,66 +1779,94 @@ fn final_check(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
         let w = (ui.available_width() - 36.0) / 4.0;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            stat(
-                ui,
-                w,
-                &p.duplicates.to_string(),
-                "duplicates not copied",
-                &format!("{} saved", bytes(p.saved_bytes)),
-                colors::TEXT,
-            );
-            stat(
-                ui,
-                w,
-                &p.already_in_destination.to_string(),
-                "already in destination",
-                "same photo already there, not copied again",
-                colors::TEXT,
-            );
-            stat(ui, w, &p.unresolved.to_string(), "left for later", "no year confirmed in Check", colors::TEXT);
-            stat(ui, w, &p.renamed.to_string(), "renamed", "naming scheme or _1 for clashes", colors::TEXT);
+            if s.here {
+                let how = if s.here_names_only { "get a new name" } else { "go to their year folder" };
+                stat(ui, w, &p.files.to_string(), "to sort", how, colors::text());
+                let n = p.already_placed.to_string();
+                stat(ui, w, &n, "in place already", "nothing to do for these", colors::text());
+            } else {
+                stat(
+                    ui,
+                    w,
+                    &p.duplicates.to_string(),
+                    "duplicates not copied",
+                    &format!("{} saved", bytes(p.saved_bytes)),
+                    colors::text(),
+                );
+                stat(
+                    ui,
+                    w,
+                    &p.already_in_destination.to_string(),
+                    "already in destination",
+                    "same photo already there, not copied again",
+                    colors::text(),
+                );
+            }
+            stat(ui, w, &p.unresolved.to_string(), "left for later", "no year confirmed in Check", colors::text());
+            stat(ui, w, &p.renamed.to_string(), "renamed", "naming scheme or _1 for clashes", colors::text());
         });
         ui.add_space(12.0);
-        card(ui, |ui| {
-            let max = p.per_year.values().copied().max().unwrap_or(1).max(1) as f32;
-            let h = (p.per_year.len() as f32 * 26.0).min(240.0);
-            egui::ScrollArea::vertical().id_salt("plan-years").max_height(240.0).min_scrolled_height(h).show(
-                ui,
-                |ui| {
-                    for (y, n) in &p.per_year {
-                        ui.horizontal(|ui| {
-                            ui.add_sized([48.0, 18.0], egui::Label::new(RichText::new(y.to_string()).monospace()));
-                            let bw = ui.available_width() - 70.0;
-                            let (r, _) = ui.allocate_exact_size(vec2(bw, 10.0), Sense::hover());
-                            ui.painter().rect_filled(r, 4.0, colors::CELL);
-                            let mut f = r;
-                            f.set_width(bw * *n as f32 / max);
-                            ui.painter().rect_filled(f, 4.0, colors::ACCENT);
-                            ui.label(RichText::new(n.to_string()).color(colors::MUTED));
-                        });
-                    }
-                },
-            );
-        });
+        // Without year folders the years say nothing here.
+        let years = !(s.here && s.here_names_only);
+        if years {
+            card(ui, |ui| {
+                let max = p.per_year.values().copied().max().unwrap_or(1).max(1) as f32;
+                let h = (p.per_year.len() as f32 * 32.0).min(240.0);
+                egui::ScrollArea::vertical().id_salt("plan-years").max_height(240.0).min_scrolled_height(h).show(
+                    ui,
+                    |ui| {
+                        for (y, n) in &p.per_year {
+                            ui.horizontal(|ui| {
+                                ui.add_sized([48.0, 18.0], egui::Label::new(RichText::new(y.to_string()).monospace()));
+                                let bw = ui.available_width() - 70.0;
+                                let (r, _) = ui.allocate_exact_size(vec2(bw, 10.0), Sense::hover());
+                                ui.painter().rect_filled(r, 4.0, colors::cell());
+                                let mut f = r;
+                                f.set_width(bw * *n as f32 / max);
+                                ui.painter().rect_filled(f, 4.0, colors::accent());
+                                ui.label(RichText::new(n.to_string()).color(colors::muted()));
+                            });
+                        }
+                    },
+                );
+            });
+        }
         ui.add_space(12.0);
         plan_preview(s, app, ui, &p);
         ui.add_space(12.0);
+        let unfit = s
+            .moving
+            .then(|| cs_app::sort::move_problem(std::path::Path::new(s.source.trim()), p.total_bytes))
+            .flatten();
+        if let Some(e) = &unfit {
+            problem(ui, e);
+            ui.add_space(8.0);
+        }
         ui.horizontal(|ui| {
             if s.moving {
                 ui.checkbox(
                     &mut s.move_confirmed,
                     RichText::new("I understand: originals go to the Recycle Bin after each verified copy.")
-                        .color(colors::AMBER),
+                        .color(colors::amber()),
+                );
+            } else if s.here {
+                ui.label(
+                    RichText::new("Files are only renamed, never replaced. Undo puts them back.")
+                        .color(colors::muted()),
                 );
             } else {
                 ui.label(
                     RichText::new("Every copy is verified byte-for-byte, keeps its dates, and can be undone.")
-                        .color(colors::MUTED),
+                        .color(colors::muted()),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can = p.ready && p.files > 0 && !s.busy() && (!s.moving || s.move_confirmed);
-                let label = if s.moving { "Start moving" } else { "Start copying" };
+                let can = p.ready && p.files > 0 && !s.busy() && (!s.moving || s.move_confirmed) && unfit.is_none();
+                let label = match (s.here, s.moving) {
+                    (true, _) => "Sort in place",
+                    (_, true) => "Start moving",
+                    _ => "Start copying",
+                };
                 if primary(ui, can, label) {
                     s.start_run(&ctx);
                 }
@@ -1701,6 +1902,10 @@ fn plan_preview(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, p: &PlanSumm
                     "The same photo is already in the destination; it is not copied again",
                 ),
             ] {
+                // Sorting in place compares with nothing.
+                if v == PlanShow::There && s.here {
+                    continue;
+                }
                 let r = ui.selectable_label(s.show == v, label);
                 let r = if tip.is_empty() { r } else { r.on_hover_text(tip) };
                 if r.clicked() {
@@ -1716,11 +1921,13 @@ fn plan_preview(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, p: &PlanSumm
             });
         });
         ui.label(
-            RichText::new(
+            RichText::new(if s.here {
+                "No file is ever replaced. Folders that already exist are used as they are. Click a picture to see it large."
+            } else {
                 "Nothing in the destination is ever overwritten or changed. Folders that already exist are used as they \
-                 are. Click a picture to see it large.",
-            )
-            .color(colors::MUTED)
+                 are. Click a picture to see it large."
+            })
+            .color(colors::muted())
             .small(),
         );
         let q = s.search.to_lowercase();
@@ -1761,15 +1968,16 @@ fn plan_preview(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, p: &PlanSumm
                 .collect(),
         };
         let h = (rows.len() as f32 * 52.0).min(420.0);
-        egui::ScrollArea::vertical().id_salt("plan-rows").max_height(420.0).min_scrolled_height(h).show_rows(
-            ui,
-            48.0,
-            rows.len(),
-            |ui, range| {
+        egui::ScrollArea::vertical()
+            .id_salt("plan-rows")
+            .auto_shrink([false, true])
+            .max_height(420.0)
+            .min_scrolled_height(h)
+            .show_rows(ui, 48.0, rows.len(), |ui, range| {
                 for (src, dst, ch) in &rows[range] {
                     ui.horizontal(|ui| {
                         let (r, resp) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::click());
-                        ui.painter().rect_filled(r, 6.0, colors::CELL);
+                        ui.painter().rect_filled(r, 6.0, colors::cell());
                         let abs = a.abs(src);
                         let shown =
                             abs.as_ref().is_some_and(|p| shell::thumb(app, ui, p, cs_thumb::DEFAULT_SIZE, r, true));
@@ -1780,7 +1988,7 @@ fn plan_preview(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, p: &PlanSumm
                                 Align2::CENTER_CENTER,
                                 ext,
                                 FontId::proportional(11.0),
-                                colors::MUTED,
+                                colors::muted(),
                             );
                         }
                         if resp.on_hover_text("Show large").clicked()
@@ -1795,18 +2003,18 @@ fn plan_preview(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, p: &PlanSumm
                             |ui| {
                                 ui.set_width(half);
                                 ui.add(
-                                    egui::Label::new(RichText::new(src).monospace().color(colors::MUTED)).truncate(),
+                                    egui::Label::new(RichText::new(src).monospace().color(colors::muted())).truncate(),
                                 )
                                 .on_hover_text(src);
                             },
                         );
-                        ui.label(RichText::new(icons::CHEVRON_RIGHT).color(colors::MUTED));
+                        ui.label(RichText::new(icons::CHEVRON_RIGHT).color(colors::muted()));
                         ui.horizontal(|ui| {
                             if let Some((c, tip)) = ch {
                                 chip(
                                     ui,
                                     c,
-                                    if s.show == PlanShow::There { colors::MUTED } else { colors::AMBER },
+                                    if s.show == PlanShow::There { colors::muted() } else { colors::amber() },
                                     Some(tip),
                                 );
                             }
@@ -1814,15 +2022,14 @@ fn plan_preview(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, p: &PlanSumm
                         });
                     });
                 }
-            },
-        );
+            });
         if rows.is_empty() {
             let t = match s.show {
                 PlanShow::There => "Nothing from this source is in the destination yet.",
                 PlanShow::Renamed => "No name clashes: every file keeps its name.",
                 PlanShow::All => "No files match.",
             };
-            ui.label(RichText::new(t).color(colors::MUTED));
+            ui.label(RichText::new(t).color(colors::muted()));
         }
         if s.show == PlanShow::All && p.sample.len() < p.files {
             ui.label(
@@ -1831,12 +2038,12 @@ fn plan_preview(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui, p: &PlanSumm
                     p.sample.len(),
                     p.files
                 ))
-                .color(colors::MUTED)
+                .color(colors::muted())
                 .small(),
             );
         }
         for n in &p.notes {
-            ui.label(RichText::new(format!("Note: {n}")).color(colors::MUTED).small());
+            ui.label(RichText::new(format!("Note: {n}")).color(colors::muted()).small());
         }
     });
 }
@@ -1855,7 +2062,7 @@ fn big_view(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
                 Align2::CENTER_CENTER,
                 "Loading…",
                 FontId::proportional(15.0),
-                colors::MUTED,
+                colors::muted(),
             );
         }
         ui.horizontal(|ui| {
@@ -1876,31 +2083,39 @@ fn run_view(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     page(ui, "sort-run", 820.0, |ui| {
         if let Some((d, t, b)) = s.running {
-            card(ui, |ui| {
-                ui.label(
-                    RichText::new(if s.moving { "Moving and verifying…" } else { "Copying and verifying…" })
-                        .font(bold(24.0)),
-                );
-                let f = if t > 0 { d as f32 / t as f32 } else { 0.0 };
-                ui.add(egui::ProgressBar::new(f).desired_height(12.0));
-                ui.label(
-                    RichText::new(format!("{d} of {t} files · {} · {:.0}%", bytes(b), f * 100.0)).color(colors::MUTED),
-                );
-                ui.label(
-                    RichText::new(
-                        "Each file is hashed while copying, re-read and compared, and gets its original dates. Safe to \
-                         interrupt: the next run resumes.",
-                    )
-                    .color(colors::MUTED)
-                    .small(),
-                );
-            });
+            let title = match (s.here, s.moving) {
+                (true, _) => "Sorting your photos in place",
+                (_, true) => "Moving your photos",
+                _ => "Copying your photos",
+            };
+            let note = if s.here {
+                "Files are renamed on the same drive, nothing is copied.".to_string()
+            } else {
+                format!("{} written. Every copy is read again and compared.", bytes(b))
+            };
+            crate::work::panel(
+                ui,
+                "sort-run",
+                &crate::work::Job {
+                    tone: crate::work::Tone::Sort,
+                    title,
+                    note: &note,
+                    done: d as u64,
+                    total: t as u64,
+                    unit: "files",
+                },
+                false,
+            );
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Safe to interrupt: the next run goes on where this one stopped.").color(colors::muted()),
+            );
         }
         if let Some(e) = s.error.clone() {
             card(ui, |ui| {
-                ui.label(RichText::new("Something went wrong").font(bold(20.0)).color(colors::RED));
+                ui.label(RichText::new("Something went wrong").font(bold(20.0)).color(colors::red_text()));
                 ui.label(&e);
-                ui.label(RichText::new("Your originals are untouched.").color(colors::MUTED));
+                ui.label(RichText::new("Your originals are untouched.").color(colors::muted()));
                 if s.report.is_none()
                     && s.running.is_none()
                     && ui.button(format!("{}  Back to final check", icons::BACK)).clicked()
@@ -1914,37 +2129,51 @@ fn run_view(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
         let Some(r) = s.report.clone() else { return };
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icons::CHECK_CIRCLE).size(44.0).color(colors::GREEN));
+                ui.label(RichText::new(icons::CHECK_CIRCLE).size(44.0).color(colors::green()));
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new(format!(
-                            "{} files {} and verified",
+                            "{} files {}",
                             r.copied,
-                            if s.moving { "moved" } else { "copied" }
+                            match (s.here, s.moving) {
+                                (true, _) => "sorted in place",
+                                (_, true) => "moved and verified",
+                                _ => "copied and verified",
+                            }
                         ))
                         .font(bold(24.0)),
                     );
-                    ui.label(RichText::new(format!("{} into {}", bytes(r.bytes), s.dest.trim())).color(colors::MUTED));
+                    ui.label(RichText::new(format!("{} in {}", bytes(r.bytes), s.target())).color(colors::muted()));
                 });
             });
         });
         ui.add_space(8.0);
         ui.horizontal_top(|ui| {
             if r.trashed > 0 {
-                stat(ui, 180.0, &r.trashed.to_string(), "originals in the Recycle Bin", "", colors::TEXT);
+                stat(ui, 180.0, &r.trashed.to_string(), "originals in the Recycle Bin", "", colors::text());
+            }
+            if r.dirs_removed > 0 {
+                stat(ui, 180.0, &r.dirs_removed.to_string(), "empty folders removed", "", colors::text());
             }
             if r.already_present > 0 {
-                stat(ui, 180.0, &r.already_present.to_string(), "already present", "", colors::TEXT);
+                stat(ui, 180.0, &r.already_present.to_string(), "already present", "", colors::text());
             }
-            let c = if r.failed.is_empty() { colors::TEXT } else { colors::RED };
+            let c = if r.failed.is_empty() { colors::text() } else { colors::red_text() };
             stat(ui, 180.0, &r.failed.len().to_string(), "failed", "", c);
         });
         for w in &r.warnings {
-            ui.label(RichText::new(format!("{}  {w}", icons::WARNING)).color(colors::AMBER));
+            ui.label(RichText::new(format!("{}  {w}", icons::WARNING)).color(colors::amber()));
         }
         if !r.failed.is_empty() {
             card(ui, |ui| {
-                ui.label(RichText::new("Not copied (originals untouched)").font(bold(16.0)));
+                ui.label(
+                    RichText::new(if s.here {
+                        "Not sorted (still where they were)"
+                    } else {
+                        "Not copied (originals untouched)"
+                    })
+                    .font(bold(16.0)),
+                );
                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                     for (p, e) in &r.failed {
                         ui.label(RichText::new(format!("{p} — {e}")).monospace().small());
@@ -1953,15 +2182,7 @@ fn run_view(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
             });
         }
         if let Some(u) = &s.undone {
-            card(ui, |ui| {
-                ui.label(RichText::new("Run undone").font(bold(16.0)));
-                let restored =
-                    if u.restored > 0 { format!(", {} originals restored", u.restored) } else { String::new() };
-                ui.label(format!("{} copies removed{restored}, {} folders removed.", u.removed, u.dirs_removed));
-                for k in &u.kept_modified {
-                    ui.label(RichText::new(format!("Kept (changed since it was copied): {k}")).monospace().small());
-                }
-            });
+            undone_card(ui, u, s.here);
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
@@ -1970,11 +2191,11 @@ fn run_view(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
                 s.confirm_undo = true;
             }
             if s.undoing {
-                ui.spinner();
+                crate::work::wait(ui, crate::work::Tone::Sort, "Undoing …");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if primary(ui, !s.undoing && s.undone.is_none(), "Open the sorted folder")
-                    && let Err(e) = cs_platform::open_in_file_manager(std::path::Path::new(s.dest.trim()))
+                    && let Err(e) = cs_platform::open_in_file_manager(std::path::Path::new(s.target()))
                 {
                     s.error = Some(e.to_string());
                 }
@@ -1991,6 +2212,25 @@ fn run_view(s: &mut SortFlow, app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
+/// What an undo did, and what it could not do.
+fn undone_card(ui: &mut egui::Ui, u: &cs_exec::UndoReport, here: bool) {
+    card(ui, |ui| {
+        ui.label(RichText::new("Run undone").font(bold(16.0)));
+        let restored = if u.restored > 0 { format!(", {} originals restored", u.restored) } else { String::new() };
+        ui.label(if here {
+            format!("{} files are back where they were.", u.restored)
+        } else {
+            format!("{} copies removed{restored}, {} folders removed.", u.removed, u.dirs_removed)
+        });
+        for k in &u.kept_modified {
+            ui.label(RichText::new(format!("Kept (changed since then): {k}")).monospace().small());
+        }
+        for (p, e) in &u.failed {
+            ui.label(RichText::new(format!("Not undone: {p} — {e}")).monospace().small().color(colors::amber()));
+        }
+    });
+}
+
 fn undo_question(s: &mut SortFlow, ui: &mut egui::Ui) {
     if !s.confirm_undo {
         return;
@@ -2001,7 +2241,11 @@ fn undo_question(s: &mut SortFlow, ui: &mut egui::Ui) {
         ui.label(RichText::new("Undo this run?").font(bold(18.0)));
         ui.add_space(6.0);
         let extra = if s.moving { " and the originals put back." } else { "." };
-        ui.label(format!("Copies that you have not changed will be removed{extra}"));
+        ui.label(if s.here {
+            "Every file goes back to its old folder and gets its old name back.".to_string()
+        } else {
+            format!("Copies that you have not changed will be removed{extra}")
+        });
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             let b = egui::Button::new(RichText::new("  Undo  ").color(Color32::WHITE)).fill(colors::RED);

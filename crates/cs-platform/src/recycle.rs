@@ -26,9 +26,38 @@ impl BinStatus {
     }
 }
 
-/// Recycle Bin status for the drive holding `path`.
+/// Recycle Bin status for the drive holding `path`; for a file also whether it is small enough for it.
 pub fn recycle_bin(path: &Path) -> BinStatus {
-    imp::recycle_bin(path)
+    let b = imp::recycle_bin(path);
+    let len = std::fs::metadata(path).ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+    if b.available && bin_size(path).is_some_and(|most| len > most) {
+        return BinStatus::no("This file is bigger than the Recycle Bin of its drive.");
+    }
+    b
+}
+
+/// Windows' bin takes paths up to 259 characters; it deletes longer ones for good without a word. For a folder,
+/// everything in it counts.
+#[cfg(windows)]
+pub(crate) fn has_long_path(path: &Path) -> bool {
+    fn walk(p: &Path, len: usize) -> bool {
+        len > 259
+            || std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+                && std::fs::read_dir(p).is_ok_and(|d| {
+                    d.flatten()
+                        .any(|e| walk(&e.path(), len + 1 + e.file_name().to_string_lossy().encode_utf16().count()))
+                })
+    }
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = real.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    walk(&real, s.encode_utf16().count())
+}
+
+/// How much the Recycle Bin of that drive holds, if the user or the system has set it. What is over that is deleted
+/// for good: a bigger file at once, and the oldest ones in it to make room.
+pub fn bin_size(path: &Path) -> Option<u64> {
+    imp::bin_size(path)
 }
 
 #[cfg(windows)]
@@ -142,9 +171,19 @@ mod imp {
         }
     }
 
+    pub fn bin_size(path: &Path) -> Option<u64> {
+        let real = std::fs::canonicalize(existing(path)?).ok()?;
+        Some(u64::from(reg_dword(HKEY_CURRENT_USER, &settings_key(&volume_root(&real)?)?, "MaxCapacity")?) << 20)
+    }
+
     /// `Some(true)` when "Don't move files to the Recycle Bin" is set for the volume
     /// mounted at `root`; `None` when the volume cannot be identified.
     fn bin_switched_off(root: &[u16]) -> Option<bool> {
+        Some(reg_dword(HKEY_CURRENT_USER, &settings_key(root)?, "NukeOnDelete") == Some(1))
+    }
+
+    /// Where the registry keeps the bin's settings for the volume mounted at `root`.
+    fn settings_key(root: &[u16]) -> Option<String> {
         let mut guid = [0u16; 64];
         // SAFETY: NUL-terminated mount point; buffer length is given.
         if unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), guid.as_mut_ptr(), guid.len() as u32) } == 0 {
@@ -153,8 +192,7 @@ mod imp {
         let n = guid.iter().position(|&c| c == 0)?;
         let name = String::from_utf16_lossy(&guid[..n]); // \\?\Volume{GUID}\
         let (a, b) = (name.find('{')?, name.find('}')?);
-        let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{}", &name[a..=b]);
-        Some(reg_dword(HKEY_CURRENT_USER, &key, "NukeOnDelete") == Some(1))
+        Some(format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{}", &name[a..=b]))
     }
 }
 
@@ -170,6 +208,9 @@ mod imp {
         }
         BinStatus::yes()
     }
+    pub fn bin_size(_: &Path) -> Option<u64> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +222,23 @@ mod tests {
         let b = recycle_bin(&std::env::temp_dir());
         // Either answer is fine; a "no" must say why.
         assert!(b.available || b.reason.is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_paths_are_seen_in_folders_too() {
+        let d = tempfile::tempdir().unwrap();
+        let top = std::fs::canonicalize(d.path()).unwrap().join("top");
+        let deep = top.join("a".repeat(120)).join("b".repeat(120));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(top.join("short.jpg"), b"x").unwrap();
+        std::fs::write(deep.join("photo.jpg"), b"x").unwrap();
+        assert!(!has_long_path(&top.join("short.jpg")));
+        assert!(has_long_path(&deep.join("photo.jpg")));
+        assert!(has_long_path(&top));
+        assert!(crate::to_recycle_bin(&top).is_err());
+        assert!(crate::to_recycle_bin(&deep.join("photo.jpg")).is_err());
+        assert!(deep.join("photo.jpg").exists() && top.join("short.jpg").exists());
     }
 
     #[test]

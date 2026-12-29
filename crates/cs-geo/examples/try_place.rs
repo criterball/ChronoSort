@@ -19,9 +19,16 @@ fn main() {
         .collect();
     let before: Vec<String> = jobs.iter().map(|j| cs_core::hash_file(&folder.join(&j.rel)).unwrap()).collect();
     let t = std::time::Instant::now();
-    let rep =
-        cs_geo::apply(et, folder, &jobs, &cs_geo::Target::City { place }, "test-run", &|_, _| {}, &Default::default())
-            .unwrap();
+    let rep = cs_geo::apply(
+        Some(et.to_path_buf()),
+        folder,
+        &jobs,
+        &cs_geo::Target::City { place },
+        "test-run",
+        &|_, _| {},
+        &Default::default(),
+    )
+    .unwrap();
     println!("apply: {} changed, failed {:?} in {:.1?}", rep.changed, rep.failed, t.elapsed());
     let check = std::process::Command::new(et)
         .args(["-n", "-GPSLatitude", "-GPSLongitude", "-XMP-photoshop:City", "-XMP-photoshop:Country", "-s3"])

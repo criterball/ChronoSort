@@ -155,6 +155,11 @@ fn folder_tools(ui: &mut egui::Ui, path: &Path, acts: &mut Vec<Act>) {
 /// Work a dialog asks for, done after it is drawn (it needs the whole app).
 type Deferred = Box<dyn FnOnce(&mut App, &egui::Context)>;
 
+/// Text size in the folder tree (2 less than elsewhere), and the space around it.
+const TREE_TEXT: f32 = 14.0;
+const TREE_MARGIN: f32 = 6.0;
+/// Seconds before the tree gets narrower.
+const TREE_REST: f64 = 0.6;
 const LABEL_H: f32 = 22.0;
 const GAP: f32 = 8.0;
 
@@ -263,7 +268,7 @@ impl App {
         if self.dialog.is_none() && !ctx.text_edit_focused() {
             self.browser_keys(ctx, &mut acts);
         }
-        egui::Panel::top("top").frame(egui::Frame::new().fill(colors::PANEL).inner_margin(8.0)).show(ui, |ui| {
+        egui::Panel::top("top").frame(egui::Frame::new().fill(colors::panel()).inner_margin(8.0)).show(ui, |ui| {
             self.top_bar(ui, &mut acts);
             if self.listing.is_some() {
                 ui.add_space(6.0);
@@ -271,16 +276,18 @@ impl App {
             }
         });
         egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(colors::PANEL).inner_margin(6.0))
+            .frame(egui::Frame::new().fill(colors::panel()).inner_margin(6.0))
             .show(ui, |ui| self.status_bar(ui));
+        // As narrow as the open folders allow, and never more than a third of the window.
+        let width = self.tree_width.clamp(120.0, (ui.available_width() / 3.0).max(120.0));
         egui::Panel::left("tree")
-            .resizable(true)
-            .default_size(270.0)
-            .frame(egui::Frame::new().fill(colors::PANEL).inner_margin(8.0))
+            .resizable(false)
+            .exact_size(width)
+            .frame(egui::Frame::new().fill(colors::panel()).inner_margin(TREE_MARGIN))
             .show(ui, |ui| self.tree_panel(ui, &mut acts));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(colors::BG).inner_margin(10.0)).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(colors::bg()).inner_margin(10.0)).show(ui, |ui| {
             if let Some(e) = self.error.clone() {
-                ui.colored_label(colors::RED, e);
+                ui.colored_label(colors::red_text(), e);
             }
             self.files(ui, &mut acts);
         });
@@ -359,7 +366,7 @@ impl App {
         use crate::marks::{StarFilter, star_text};
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new(format!("{}  Show", icons::FILTER)).color(colors::MUTED));
+            ui.label(RichText::new(format!("{}  Show", icons::FILTER)).color(colors::muted()));
             let mut f = self.star_filter;
             egui::ComboBox::from_id_salt("star-filter").selected_text(f.label()).width(150.0).height(400.0).show_ui(
                 ui,
@@ -391,7 +398,7 @@ impl App {
             }
             if self.marks.loading && (self.star_filter != StarFilter::Any || self.prefs.sort == SortBy::Stars) {
                 ui.spinner();
-                ui.label(RichText::new("Reading the stars…").color(colors::MUTED));
+                ui.label(RichText::new("Reading the stars…").color(colors::muted()));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let media = self.picked_entries().iter().filter(|e| e.kind.viewable()).count();
@@ -412,14 +419,14 @@ impl App {
                 }
                 ui.add_space(8.0);
                 if ui
-                    .add(egui::Button::new(RichText::new(icons::STAR_OFF).color(colors::MUTED)).frame(false))
+                    .add(egui::Button::new(RichText::new(icons::STAR_OFF).color(colors::muted())).frame(false))
                     .on_hover_text("Remove the stars from the picked photos (0)")
                     .clicked()
                 {
                     acts.push(Act::Rate(0));
                 }
                 for n in (1..=5u8).rev() {
-                    let b = egui::Button::new(RichText::new(icons::STAR_FILLED).size(18.0).color(colors::GOLD))
+                    let b = egui::Button::new(RichText::new(icons::STAR_FILLED).size(18.0).color(colors::gold()))
                         .frame(false);
                     if ui
                         .add(b)
@@ -429,7 +436,7 @@ impl App {
                         acts.push(Act::Rate(n));
                     }
                 }
-                ui.label(RichText::new("Stars 1–5:").color(colors::MUTED));
+                ui.label(RichText::new("Stars 1–5:").color(colors::muted()));
                 ui.add_space(14.0);
                 // Sort.
                 let arrow = if self.prefs.desc { icons::SORT_DESC } else { icons::SORT_ASC };
@@ -514,12 +521,12 @@ impl App {
             if let Some((msg, at)) = &self.note
                 && at.elapsed() < std::time::Duration::from_secs(8)
             {
-                ui.label(RichText::new(format!("   |   {msg}")).color(colors::GREEN));
+                ui.label(RichText::new(format!("   |   {msg}")).color(colors::green()));
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
                 return;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new("Photos stay on this PC").color(colors::MUTED)).on_hover_text(format!(
+                ui.label(RichText::new("Photos stay on this PC").color(colors::muted())).on_hover_text(format!(
                     "Everything ChronoSort keeps is in its own folder:\n{}",
                     browse::shown(&self.data_root)
                 ));
@@ -530,11 +537,24 @@ impl App {
     // ------------------------------------------------------------------ the tree
 
     fn tree_panel(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        let s = ui.style_mut();
+        for t in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            s.text_styles.insert(t, egui::FontId::proportional(TREE_TEXT));
+        }
+        s.spacing.button_padding = vec2(5.0, 2.0);
+        s.spacing.interact_size.y = 22.0;
+        s.spacing.item_spacing.y = 1.0;
+        s.spacing.indent = 14.0;
+        // The lines that can be seen say how much room they need; the panel follows.
+        self.tree_want = 0.0;
+        self.tree_left = ui.max_rect().left();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if let Some(root) = self.prefs.root.clone() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Only this folder").color(colors::MUTED));
-                    if ui.small_button("Show all").clicked() {
+                    ui.label(RichText::new("Only this folder").color(colors::muted()));
+                    let r = ui.small_button("Show all");
+                    self.tree_needs(r.rect.right());
+                    if r.clicked() {
                         acts.push(Act::Root(None));
                     }
                 });
@@ -544,7 +564,7 @@ impl App {
                 return;
             }
             if !self.prefs.favs.is_empty() {
-                ui.label(RichText::new("Favourites").color(colors::MUTED));
+                ui.label(RichText::new("Favourites").color(colors::muted()));
                 for p in self.prefs.favs.clone() {
                     let name =
                         p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| browse::shown(&p));
@@ -552,17 +572,38 @@ impl App {
                 }
                 ui.add_space(10.0);
             }
-            ui.label(RichText::new("Places").color(colors::MUTED));
+            ui.label(RichText::new("Places").color(colors::muted()));
             for (icon, name, path) in self.places.clone() {
                 self.tree_node(ui, icon, &name, &path, acts, false);
             }
             ui.add_space(10.0);
-            ui.label(RichText::new("This PC").color(colors::MUTED));
+            ui.label(RichText::new("This PC").color(colors::muted()));
             for (icon, name, path) in self.drives.clone() {
                 self.tree_node(ui, icon, &name, &path, acts, false);
             }
         });
         self.tree_reveal = None;
+        // Wider at once; narrower only after a moment, so that nothing jumps about while the tree is scrolled.
+        let now = ui.input(|i| i.time);
+        if self.tree_want > self.tree_width {
+            self.tree_width = self.tree_want;
+            ui.ctx().request_repaint();
+        }
+        if self.tree_width - self.tree_want < 1.0 {
+            self.tree_calm = now;
+        } else if now - self.tree_calm > TREE_REST {
+            self.tree_width = self.tree_want;
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(TREE_REST - (now - self.tree_calm) + 0.02));
+        }
+    }
+
+    /// A line of the tree ends here (when nothing of it is cut off).
+    fn tree_needs(&mut self, right: f32) {
+        // The scroll bar lies over the right margin while the pointer is there.
+        self.tree_want = self.tree_want.max(right - self.tree_left + 2.0 * TREE_MARGIN + 4.0);
     }
 
     fn tree_node(
@@ -584,7 +625,15 @@ impl App {
         let open = state.is_open();
         let (_, header, _) = state
             .show_header(ui, |ui| {
-                let r = ui.selectable_label(current, format!("{icon}  {name}"));
+                let text = format!("{icon} {name}");
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let long = ui.painter().layout_no_wrap(text.clone(), font, colors::text()).size().x;
+                let pad = ui.spacing().button_padding.x;
+                let from = ui.cursor().left();
+                let r = ui.add(egui::Button::selectable(current, text).truncate());
+                if ui.is_rect_visible(r.rect) {
+                    self.tree_needs(from + long + 2.0 * pad);
+                }
                 if current && self.tree_reveal.is_some() {
                     r.scroll_to_me(None);
                 }
@@ -596,7 +645,7 @@ impl App {
                 }
                 let kids = self.tree.get(path).cloned().unwrap_or_default();
                 if kids.is_empty() {
-                    ui.label(RichText::new("(no folders)").color(colors::MUTED));
+                    ui.label(RichText::new("(no folders)").color(colors::muted()));
                 }
                 for (n, p) in kids {
                     self.tree_node(ui, icons::FOLDER, &n, &p, acts, false);
@@ -646,7 +695,7 @@ impl App {
     fn files(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let Some(count) = self.listing.as_ref().map(|l| l.entries.len()) else {
             ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("Choose a folder on the left.").size(22.0).color(colors::MUTED))
+                ui.label(RichText::new("Choose a folder on the left.").size(22.0).color(colors::muted()))
             });
             return;
         };
@@ -666,7 +715,7 @@ impl App {
                     } else {
                         "This folder is empty."
                     };
-                    ui.label(RichText::new(text).size(22.0).color(colors::MUTED))
+                    ui.label(RichText::new(text).size(22.0).color(colors::muted()))
                 })
                 .response;
             let r = ui.interact(r.rect, Id::unique("empty-bg"), Sense::click());
@@ -744,7 +793,7 @@ impl App {
                     Align2::LEFT_CENTER,
                     format!("{label}{arrow}"),
                     bold(14.0),
-                    colors::MUTED,
+                    colors::muted(),
                 );
                 if resp.on_hover_text("Sort by this").clicked() {
                     if self.prefs.sort == by {
@@ -765,15 +814,15 @@ impl App {
         let picked = self.picked.contains(&i) || (self.picked.is_empty() && self.selected == Some(i));
         let cursor = self.selected == Some(i);
         let bg = if picked {
-            colors::ACCENT.gamma_multiply(0.35)
+            colors::accent().gamma_multiply(0.35)
         } else if hovered {
-            colors::CELL_HOVER
+            colors::cell_hover()
         } else {
-            colors::CELL
+            colors::cell()
         };
         ui.painter().rect_filled(rect, 4.0, bg);
         if cursor {
-            ui.painter().rect_stroke(rect, 4.0, Stroke::new(2.0, colors::ACCENT), StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, 4.0, Stroke::new(2.0, colors::accent()), StrokeKind::Inside);
         }
     }
 
@@ -817,14 +866,14 @@ impl App {
                             Color32::WHITE,
                         );
                     }
-                    Some(Tex::Failed(_)) => paint_badge(ui.painter(), inner, &e.ext, colors::MUTED),
+                    Some(Tex::Failed(_)) => paint_badge(ui.painter(), inner, &e.ext, colors::muted()),
                     None => {
                         ui.painter().text(
                             inner.center(),
                             Align2::CENTER_CENTER,
                             "…",
                             FontId::proportional(20.0),
-                            colors::MUTED,
+                            colors::muted(),
                         );
                     }
                 }
@@ -840,7 +889,7 @@ impl App {
                     );
                 }
             }
-            _ => paint_badge(ui.painter(), inner, &e.ext, colors::MUTED),
+            _ => paint_badge(ui.painter(), inner, &e.ext, colors::muted()),
         }
     }
 
@@ -856,7 +905,7 @@ impl App {
         self.picture(ui, &e, pic.shrink(6.0), self.prefs.size.pixels());
         self.paint_marks(ui, &e, pic.shrink(6.0));
         let name_rect = Rect::from_min_size(pos2(rect.min.x + 4.0, pic.max.y), vec2(cell - 8.0, LABEL_H));
-        text_line(ui, &e.name, name_rect, 13.0, colors::TEXT, true);
+        text_line(ui, &e.name, name_rect, 13.0, colors::text(), true);
         resp.on_hover_text(&e.name)
     }
 
@@ -877,7 +926,7 @@ impl App {
             &e.name,
             Rect::from_min_size(pos2(x, rect.min.y + 14.0), vec2(w, 22.0)),
             15.0,
-            colors::TEXT,
+            colors::text(),
             false,
         );
         let kind = if e.kind == Kind::Folder {
@@ -890,7 +939,7 @@ impl App {
             &kind,
             Rect::from_min_size(pos2(x, rect.min.y + 40.0), vec2(w, 20.0)),
             13.0,
-            colors::MUTED,
+            colors::muted(),
             false,
         );
         text_line(
@@ -898,7 +947,7 @@ impl App {
             &date_text(e.modified),
             Rect::from_min_size(pos2(x, rect.min.y + 62.0), vec2(w, 20.0)),
             13.0,
-            colors::MUTED,
+            colors::muted(),
             false,
         );
         resp.on_hover_text(&e.name)
@@ -922,7 +971,7 @@ impl App {
                 Kind::Audio => icons::AUDIO,
                 _ => icons::DOCUMENT,
             };
-            let c = if e.kind == Kind::Folder { colors::FOLDER } else { colors::MUTED };
+            let c = if e.kind == Kind::Folder { colors::folder() } else { colors::muted() };
             ui.painter().text(icon_r.center(), Align2::CENTER_CENTER, icon, FontId::proportional(18.0), c);
         }
         let x = icon_r.max.x + 8.0;
@@ -933,7 +982,7 @@ impl App {
                 &e.name,
                 Rect::from_min_size(pos2(x, rect.min.y + 4.0), vec2(name_w, 20.0)),
                 14.0,
-                colors::TEXT,
+                colors::text(),
                 false,
             );
             let mut cx = rect.min.x + (w - 520.0).max(80.0) + 6.0;
@@ -949,7 +998,7 @@ impl App {
                     &t,
                     Rect::from_min_size(pos2(cx, rect.min.y + 4.0), vec2(cw - 8.0, 20.0)),
                     13.5,
-                    colors::MUTED,
+                    colors::muted(),
                     false,
                 );
                 cx += cw;
@@ -960,7 +1009,7 @@ impl App {
                 &e.name,
                 Rect::from_min_size(pos2(x, rect.min.y + 4.0), vec2(rect.max.x - x - 106.0, 20.0)),
                 14.0,
-                colors::TEXT,
+                colors::text(),
                 false,
             );
             self.marks_text(ui, &e, Rect::from_min_size(pos2(rect.max.x - 100.0, rect.min.y + 4.0), vec2(94.0, 20.0)));
@@ -976,15 +1025,21 @@ impl App {
         let p = ui.painter();
         if let Some(n) = self.marks.stars(&e.path).filter(|&n| n > 0) {
             let size = if r.width() < 110.0 { 11.0 } else { 14.0 };
-            let g = p.layout_no_wrap(crate::marks::star_text(n), FontId::proportional(size), colors::GOLD);
+            let g = p.layout_no_wrap(crate::marks::star_text(n), FontId::proportional(size), colors::GOLD_ON_PHOTO);
             let b = Rect::from_min_size(r.left_bottom() + vec2(3.0, -g.size().y - 7.0), g.size() + vec2(8.0, 4.0));
             p.rect_filled(b, 3.0, Color32::from_black_alpha(170));
-            p.galley(b.min + vec2(4.0, 2.0), g, colors::GOLD);
+            p.galley(b.min + vec2(4.0, 2.0), g, colors::GOLD_ON_PHOTO);
         }
         if self.marks.tagged(&e.path) {
             let b = Rect::from_min_size(r.right_top() + vec2(-25.0, 3.0), vec2(22.0, 22.0));
             p.rect_filled(b, 11.0, Color32::from_black_alpha(170));
-            p.text(b.center(), Align2::CENTER_CENTER, icons::TAG_FILLED, FontId::proportional(14.0), colors::TAG);
+            p.text(
+                b.center(),
+                Align2::CENTER_CENTER,
+                icons::TAG_FILLED,
+                FontId::proportional(14.0),
+                colors::TAG_ON_PHOTO,
+            );
         }
     }
 
@@ -995,9 +1050,9 @@ impl App {
         }
         let mut x = r.min.x;
         if let Some(n) = self.marks.stars(&e.path).filter(|&n| n > 0) {
-            let g = ui.painter().layout_no_wrap(crate::marks::star_text(n), FontId::proportional(13.0), colors::GOLD);
+            let g = ui.painter().layout_no_wrap(crate::marks::star_text(n), FontId::proportional(13.0), colors::gold());
             let w = g.size().x;
-            ui.painter().galley(pos2(x, r.center().y - g.size().y / 2.0), g, colors::GOLD);
+            ui.painter().galley(pos2(x, r.center().y - g.size().y / 2.0), g, colors::gold());
             x += w + 6.0;
         }
         if self.marks.tagged(&e.path) {
@@ -1006,7 +1061,7 @@ impl App {
                 Align2::LEFT_CENTER,
                 icons::TAG_FILLED,
                 FontId::proportional(14.0),
-                colors::TAG,
+                colors::tag(),
             );
         }
     }
@@ -1058,7 +1113,7 @@ impl App {
         let photos = picked.iter().filter(|x| matches!(x.kind, Kind::Image | Kind::Raw)).count();
         let mut more: Vec<Act> = Vec::new();
         let mut item = |ui: &mut egui::Ui, text: String, key: &str, a: Act| {
-            if ui.add(egui::Button::new(text).shortcut_text(RichText::new(key).color(colors::MUTED))).clicked() {
+            if ui.add(egui::Button::new(text).shortcut_text(RichText::new(key).color(colors::muted()))).clicked() {
                 acts.push(a);
             }
         };
@@ -1096,7 +1151,7 @@ impl App {
                 "Compare side by side (2 to 4)".into()
             };
             let b = egui::Button::new(format!("{}  {label}", icons::COMPARE))
-                .shortcut_text(RichText::new("P").color(colors::MUTED));
+                .shortcut_text(RichText::new("P").color(colors::muted()));
             if ui.add_enabled(media_n <= 4, b).clicked() {
                 more.push(Act::Compare);
             }
@@ -1113,13 +1168,14 @@ impl App {
                 for k in 1..=5u8 {
                     let on = same.is_some_and(|s| s >= k);
                     let star = if on { icons::STAR_FILLED } else { icons::STAR };
-                    let b = egui::Button::new(RichText::new(star).size(18.0).color(colors::GOLD)).frame(false);
+                    let b = egui::Button::new(RichText::new(star).size(18.0).color(colors::gold())).frame(false);
                     if ui.add(b).on_hover_text(format!("{} (key {k})", crate::marks::star_text(k))).clicked() {
                         more.push(Act::Rate(k));
                         ui.close();
                     }
                 }
-                let b = egui::Button::new(RichText::new(icons::STAR_OFF).size(18.0).color(colors::MUTED)).frame(false);
+                let b =
+                    egui::Button::new(RichText::new(icons::STAR_OFF).size(18.0).color(colors::muted())).frame(false);
                 if ui.add(b).on_hover_text("Remove the stars (key 0)").clicked() {
                     more.push(Act::Rate(0));
                     ui.close();
@@ -1160,6 +1216,7 @@ impl App {
                 );
             }
             item(ui, format!("{}  Remove the place (GPS)…", icons::PIN), "", Act::Strip("place"));
+            item(ui, format!("{}  Remove the names of people…", icons::PEOPLE), "", Act::Strip("people"));
             item(ui, format!("{}  Remove all photo information…", icons::CLOSE), "", Act::Strip("all"));
         }
         ui.separator();
@@ -1173,7 +1230,7 @@ impl App {
         let hidden = self.prefs.hidden;
         r.context_menu(|ui| {
             let mut item = |ui: &mut egui::Ui, text: String, key: &str, a: Act| {
-                if ui.add(egui::Button::new(text).shortcut_text(RichText::new(key).color(colors::MUTED))).clicked() {
+                if ui.add(egui::Button::new(text).shortcut_text(RichText::new(key).color(colors::muted()))).clicked() {
                     acts.push(a);
                 }
             };
@@ -1727,22 +1784,28 @@ impl App {
                     ui.label(RichText::new(&j.label).font(bold(15.0)));
                     match &j.progress {
                         Some(p) if p.files_total > 0 => {
-                            let f = if p.bytes_total > 0 {
-                                p.bytes_done as f32 / p.bytes_total as f32
-                            } else {
-                                p.files_done as f32 / p.files_total as f32
+                            let by_size = p.bytes_total > 0;
+                            let (d, t) =
+                                if by_size { (p.bytes_done, p.bytes_total) } else { (p.files_done, p.files_total) };
+                            let unit = if by_size { "" } else { "files" };
+                            let job = crate::work::Job {
+                                tone: crate::work::Tone::Browse,
+                                title: "",
+                                note: "",
+                                done: d,
+                                total: t,
+                                unit,
                             };
-                            ui.add(egui::ProgressBar::new(f.clamp(0.0, 1.0)).show_percentage());
+                            crate::work::strip(ui, "job", &job);
                             ui.label(
                                 RichText::new(format!("{} of {} files · {}", p.files_done, p.files_total, p.current))
                                     .size(13.0)
-                                    .color(colors::MUTED),
+                                    .color(colors::muted()),
                             );
                         }
                         _ => {
                             ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(RichText::new("Working…").color(colors::MUTED));
+                                crate::work::wait(ui, crate::work::Tone::Browse, "Working …");
                             });
                         }
                     }
@@ -1790,7 +1853,10 @@ impl App {
                             close = true;
                         }
                         if ui
-                            .add(egui::Button::new(RichText::new(button).color(Color32::WHITE)).fill(colors::ACCENT))
+                            .add(
+                                egui::Button::new(RichText::new(button).color(colors::on_accent()))
+                                    .fill(colors::accent()),
+                            )
                             .clicked()
                         {
                             ok = true;
@@ -1843,14 +1909,14 @@ impl App {
                         ui.label(
                             RichText::new(format!("{}  Delete {what} permanently?", icons::WARNING))
                                 .font(bold(18.0))
-                                .color(colors::RED),
+                                .color(colors::red_text()),
                         );
                         ui.label("They do not go to the Recycle Bin and cannot be brought back, not even with Undo.");
                         let bin = cs_platform::recycle_bin(&items[0]);
                         if !bin.available {
                             ui.label(
                                 RichText::new(bin.reason.unwrap_or_else(|| "This drive has no Recycle Bin.".into()))
-                                    .color(colors::MUTED),
+                                    .color(colors::muted()),
                             );
                         }
                     } else {
@@ -1858,19 +1924,19 @@ impl App {
                             RichText::new(format!("{}  Move {what} to the Recycle Bin?", icons::TRASH))
                                 .font(bold(18.0)),
                         );
-                        ui.label(RichText::new("Ctrl+Z (or the Recycle Bin) brings them back.").color(colors::MUTED));
+                        ui.label(RichText::new("Ctrl+Z (or the Recycle Bin) brings them back.").color(colors::muted()));
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.button("Cancel").clicked() {
                             close = true;
                         }
-                        let (label, fill) = if permanent {
-                            ("Delete permanently", colors::RED)
+                        let (label, fill, ink) = if permanent {
+                            ("Delete permanently", colors::RED, Color32::WHITE)
                         } else {
-                            ("Move to the Recycle Bin", colors::ACCENT)
+                            ("Move to the Recycle Bin", colors::accent(), colors::on_accent())
                         };
-                        if ui.add(egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(fill)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(label).color(ink)).fill(fill)).clicked() {
                             ok = true;
                         }
                     });
@@ -1900,17 +1966,20 @@ impl App {
                     if what == "place" {
                         ui.label(RichText::new(format!("{}  Remove the place from {n} photo(s)?", icons::PIN)).font(bold(18.0)));
                         ui.label("The GPS position and the place names are taken out; everything else stays.");
+                    } else if what == "people" {
+                        ui.label(RichText::new(format!("{}  Remove the names of people from {n} photo(s)?", icons::PEOPLE)).font(bold(18.0)));
+                        ui.label("The names of people and the frames around their faces are taken out, also those from other programs. Names in a title, description or keyword stay.");
                     } else {
                         ui.label(RichText::new(format!("{}  Remove all information from {n} photo(s)?", icons::WARNING)).font(bold(18.0)));
                         ui.label("Camera, date, place, names and comments are taken out (the way the photo is turned and its colours stay). Good before sharing a photo.");
                     }
-                    ui.label(RichText::new("A safety copy is kept first; Ctrl+Z puts everything back.").color(colors::MUTED));
+                    ui.label(RichText::new("A safety copy is kept first; Ctrl+Z puts everything back.").color(colors::muted()));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.button("Cancel").clicked() {
                             close = true;
                         }
-                        if ui.add(egui::Button::new(RichText::new("Remove").color(Color32::WHITE)).fill(colors::ACCENT)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new("Remove").color(colors::on_accent())).fill(colors::accent())).clicked() {
                             ok = true;
                         }
                     });
@@ -2076,8 +2145,8 @@ pub fn paint_folder(p: &egui::Painter, r: Rect) {
     let w = r.width().min(r.height()) * 0.7;
     let body = Rect::from_center_size(r.center() + vec2(0.0, w * 0.06), vec2(w, w * 0.68));
     let tab = Rect::from_min_size(body.min - vec2(0.0, w * 0.12), vec2(w * 0.42, w * 0.16));
-    p.rect_filled(tab, 3.0, colors::FOLDER.gamma_multiply(0.8));
-    p.rect_filled(body, 4.0, colors::FOLDER);
+    p.rect_filled(tab, 3.0, colors::folder().gamma_multiply(0.8));
+    p.rect_filled(body, 4.0, colors::folder());
 }
 
 pub fn paint_badge(p: &egui::Painter, r: Rect, ext: &str, c: Color32) {

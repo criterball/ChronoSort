@@ -5,6 +5,7 @@
 //! Decoding happens on worker threads; the UI thread only uploads finished pixels.
 
 use crate::browse;
+use cs_thumb::colour;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -129,7 +130,7 @@ fn load(key: &Key, cache: &cs_thumb::Cache) -> Result<Picture, String> {
     }
     if key.full {
         let original = image_size(&key.path);
-        let img = cs_thumb::load(&key.path, fmt, key.size).map_err(|e| e.to_string())?;
+        let img = cs_thumb::load_for(&key.path, fmt, key.size, &colour::screen()).map_err(|e| e.to_string())?;
         return Ok(to_picture(img, original));
     }
     let meta = std::fs::metadata(&key.path).map_err(|e| e.to_string())?;
@@ -137,10 +138,10 @@ fn load(key: &Key, cache: &cs_thumb::Cache) -> Result<Picture, String> {
         cache.get_sized(&browse::cache_key(&key.path, &meta), &key.path, fmt, key.size).map_err(|e| e.to_string())?;
     let bytes = std::fs::read(file).map_err(|e| e.to_string())?;
     let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).map_err(|e| e.to_string())?;
-    let mut pic = to_picture(img, None);
-    if key.size == cs_thumb::PREVIEW_SIZE {
-        pic.hist = Some(Box::new(crate::histo::Histo::of_rgba(&pic.rgba)));
-    }
+    let hist =
+        (key.size == cs_thumb::PREVIEW_SIZE).then(|| Box::new(crate::histo::Histo::of_rgba(img.to_rgba8().as_raw())));
+    let mut pic = to_picture(colour::convert(img, None, &colour::screen()), None);
+    pic.hist = hist;
     Ok(pic)
 }
 

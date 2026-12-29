@@ -597,7 +597,7 @@ impl Viewer {
             pct_text = if sharp { format!("{:.0} %", scale / real_scale * 100.0) } else { "preview".into() };
         } else {
             let msg = failed.unwrap_or_else(|| "Loading…".into());
-            ui.painter().text(area.center(), Align2::CENTER_CENTER, msg, FontId::proportional(20.0), colors::MUTED);
+            ui.painter().text(area.center(), Align2::CENTER_CENTER, msg, FontId::proportional(20.0), colors::muted());
         }
         if let Some(r) = pic_rect
             && editing
@@ -832,13 +832,13 @@ impl Viewer {
             egui::Modal::new(Id::unique("wallpaper")).show(&ctx, |ui| {
                 ui.set_width(460.0);
                 ui.label(RichText::new(format!("{}  Set as desktop wallpaper", icons::WALLPAPER)).font(bold(18.0)));
-                ui.label(RichText::new(&entry.name).color(colors::MUTED));
+                ui.label(RichText::new(&entry.name).color(colors::muted()));
                 ui.add_space(8.0);
                 for (k, t, hint) in WALL_STYLES {
                     ui.radio_value(&mut w.style, k, RichText::new(format!("{t}  —  {hint}")));
                 }
                 if let Some(e) = &w.error {
-                    ui.colored_label(colors::RED, e);
+                    ui.colored_label(colors::red_text(), e);
                 }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -850,7 +850,7 @@ impl Viewer {
                     if ui
                         .add_enabled(
                             !busy,
-                            egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(colors::ACCENT),
+                            egui::Button::new(RichText::new(label).color(colors::on_accent())).fill(colors::accent()),
                         )
                         .clicked()
                     {
@@ -889,7 +889,9 @@ impl Viewer {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new(RichText::new("Save…").color(Color32::WHITE)).fill(colors::ACCENT))
+                        .add(
+                            egui::Button::new(RichText::new("Save…").color(colors::on_accent())).fill(colors::accent()),
+                        )
                         .clicked()
                     {
                         answer = Some(0);
@@ -960,7 +962,7 @@ impl Viewer {
                         Align2::CENTER_CENTER,
                         "…",
                         FontId::proportional(20.0),
-                        colors::MUTED,
+                        colors::muted(),
                     );
                 }
             }
@@ -1123,7 +1125,7 @@ impl Viewer {
                         }
                     });
                     if let Some(n) = &p.note {
-                        ui.label(RichText::new(n).size(12.5).color(colors::MUTED));
+                        ui.label(RichText::new(n).size(12.5).color(colors::muted()));
                     }
                 });
         });
@@ -1145,7 +1147,7 @@ impl Viewer {
                     "{number} of {total} photos and videos in this folder · click one to show it · the wheel scrolls the strip"
                 ))
                 .size(13.0)
-                .color(colors::MUTED),
+                .color(colors::muted()),
             );
         });
         ui.add_space(4.0);
@@ -1170,11 +1172,11 @@ impl Viewer {
                     }
                     if ui.is_rect_visible(r) {
                         let bg = if on {
-                            colors::ACCENT.gamma_multiply(0.45)
+                            colors::accent().gamma_multiply(0.45)
                         } else if resp.hovered() {
-                            colors::CELL_HOVER
+                            colors::cell_hover()
                         } else {
-                            colors::CELL
+                            colors::cell()
                         };
                         ui.painter().rect_filled(r, 4.0, bg);
                         let pic = Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(88.0, 80.0));
@@ -1196,11 +1198,11 @@ impl Viewer {
                         let mut job = egui::text::LayoutJob::simple_singleline(
                             name.clone(),
                             FontId::proportional(11.5),
-                            colors::TEXT,
+                            colors::text(),
                         );
                         job.wrap = egui::text::TextWrapping::truncate_at_width(88.0);
                         let g = ui.painter().layout_job(job);
-                        ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.max.y - 20.0), g, colors::TEXT);
+                        ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.max.y - 20.0), g, colors::text());
                     }
                     if resp.on_hover_text(&name).clicked() {
                         cmd.push(Cmd::Nav(Nav::To(n)));
@@ -1216,7 +1218,7 @@ impl Viewer {
         egui::ScrollArea::vertical().id_salt("left").show(ui, |ui| {
             let item = |ui: &mut egui::Ui, icon: &str, text: &str, key: &str, works: bool, tip: &str| -> bool {
                 let b = egui::Button::new(RichText::new(format!("{icon}   {text}")).size(15.0))
-                    .shortcut_text(RichText::new(key).size(12.0).color(colors::MUTED))
+                    .shortcut_text(RichText::new(key).size(12.0).color(colors::muted()))
                     .frame(false)
                     .min_size(vec2(ui.available_width(), 30.0));
                 let r = ui.add_enabled(works, b);
@@ -1229,7 +1231,7 @@ impl Viewer {
             };
             let head = |ui: &mut egui::Ui, t: &str| {
                 ui.add_space(6.0);
-                ui.label(RichText::new(t.to_uppercase()).font(bold(12.0)).color(colors::MUTED));
+                ui.label(RichText::new(t.to_uppercase()).font(bold(12.0)).color(colors::muted()));
             };
             head(ui, "Picture");
             let picture: [(&str, &str, &str, Option<Cmd>); 12] = [

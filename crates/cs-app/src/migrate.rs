@@ -240,6 +240,10 @@ pub fn run(
     }
     let total: u64 = todo.iter().map(|t| t.1).sum();
     std::fs::create_dir_all(new).map_err(err)?;
+    if let Some((rel, len)) = todo.iter().find(|t| crate::too_big_for(new, t.1)) {
+        let name = rel.file_name().unwrap_or_default().to_string_lossy();
+        return Err(format!("{name} is {:.1} GB. {} Nothing was moved.", *len as f64 / 1e9, crate::USE_EXFAT));
+    }
     if let Ok(free) = cs_platform::free_space(new)
         && free < total + (256 << 20)
     {
@@ -361,6 +365,8 @@ pub fn run(
             models_ok = false;
         }
     }
+
+    crate::ai::bring_runtime(new);
 
     // Only now, and only if everything is safe in ChronoSortData: the old files go.
     let everything = rep.kept_old.is_empty() && people_ok && tags_ok && models_ok;

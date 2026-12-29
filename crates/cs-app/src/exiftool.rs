@@ -26,3 +26,8 @@ pub fn run(args: &[String]) -> Res<Vec<String>> {
     let mut et = cs_geo::exiftool::ExifTool::start(&path()?).map_err(err)?;
     et.run(args).map_err(err)
 }
+
+/// Changes photos; starts ExifTool only for file types ChronoSort cannot change itself.
+pub fn writer() -> cs_geo::writer::Writer {
+    cs_geo::writer::Writer::new(path().ok())
+}

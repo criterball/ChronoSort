@@ -10,6 +10,8 @@ mod ask;
 mod batchdlg;
 mod browse;
 mod browser;
+mod capturescr;
+mod colors;
 mod compare;
 mod createdlg;
 mod data;
@@ -22,8 +24,11 @@ mod home;
 mod icons;
 mod infopanel;
 mod loader;
+mod look;
+mod mapview;
 mod marks;
 mod migrate;
+mod otherscr;
 mod people;
 mod placescr;
 mod player;
@@ -35,13 +40,14 @@ mod sheet;
 mod shell;
 mod slideshow;
 mod sortflow;
+mod streetscr;
 mod usb;
 mod viewer;
 mod walldlg;
-mod worldmap;
+mod work;
 
 use browse::{Kind, Listing};
-use egui::{Color32, FontId, Key, Rect, Vec2, vec2};
+use egui::{Color32, FontId, Key, Rect, Vec2};
 use loader::Loader;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -80,26 +86,6 @@ pub enum Tex {
     Failed(String),
 }
 
-pub mod colors {
-    use egui::Color32;
-    pub const BG: Color32 = Color32::from_rgb(0x1f, 0x21, 0x24);
-    pub const PANEL: Color32 = Color32::from_rgb(0x2a, 0x2d, 0x31);
-    pub const CELL: Color32 = Color32::from_rgb(0x33, 0x36, 0x3b);
-    pub const CELL_HOVER: Color32 = Color32::from_rgb(0x3d, 0x41, 0x47);
-    pub const ACCENT: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
-    pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xea, 0xed);
-    pub const MUTED: Color32 = Color32::from_rgb(0x9a, 0xa0, 0xa6);
-    pub const RED: Color32 = Color32::from_rgb(0xc6, 0x28, 0x28);
-    pub const FOLDER: Color32 = Color32::from_rgb(0xe8, 0xb5, 0x3c);
-    pub const GREEN: Color32 = Color32::from_rgb(0x4a, 0xc2, 0x7a);
-    /// Stars.
-    pub const GOLD: Color32 = Color32::from_rgb(0xff, 0xc8, 0x3d);
-    /// The tag mark.
-    pub const TAG: Color32 = Color32::from_rgb(0x8a, 0xb4, 0xff);
-    /// Work in progress (header chip).
-    pub const AMBER: Color32 = Color32::from_rgb(0xf5, 0xa6, 0x23);
-}
-
 struct App {
     data_root: PathBuf,
     loader: Loader,
@@ -127,6 +113,12 @@ struct App {
     ctx: egui::Context,
     /// Open the tree down to this folder (after navigating).
     tree_reveal: Option<PathBuf>,
+    /// How wide the folder tree is, how wide it has to be for the longest line in view, and since when.
+    tree_width: f32,
+    tree_want: f32,
+    tree_calm: f64,
+    /// Where the lines of the tree begin on the screen.
+    tree_left: f32,
     scroll_to: Option<usize>,
     last_scroll: (f32, f32),
     tree: HashMap<PathBuf, Vec<(String, PathBuf)>>,
@@ -171,13 +163,17 @@ struct App {
     pub usb: usb::Usb,
     pub migrate: migrate::Migrate,
     pub settings_scr: settingscr::SettingsScr,
+    pub streets: streetscr::Streets,
+    pub capture: capturescr::Capture,
+    pub other: otherscr::Other,
     /// Text size and cache limit (`settingspp.json`).
     pub app_prefs: settingscr::AppPrefs,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, data: data::DataDirs, start: Option<PathBuf>) -> Self {
-        style(&cc.egui_ctx);
+        let app_prefs: settingscr::AppPrefs = settings::load(&data.root, "app");
+        look::start(&cc.egui_ctx, &app_prefs.theme, &app_prefs.font);
         let places = cs_platform::known_folders()
             .into_iter()
             .map(|k| {
@@ -212,7 +208,10 @@ impl App {
             })
             .collect();
         let (samples_tx, samples_rx) = std::sync::mpsc::channel();
+        cs_app::tagmove::start(&data.root);
         let data_root = data.root.clone();
+        let maps = data.root.clone();
+        std::thread::spawn(move || cs_app::streetmap::start(&maps));
         let mut app = Self {
             data_root,
             loader: Loader::new(data.cache, cc.egui_ctx.clone()),
@@ -235,6 +234,10 @@ impl App {
             cols: 1,
             ctx: cc.egui_ctx.clone(),
             tree_reveal: None,
+            tree_width: 180.0,
+            tree_want: 0.0,
+            tree_calm: 0.0,
+            tree_left: 0.0,
             scroll_to: None,
             last_scroll: (0.0, 0.0),
             tree: HashMap::new(),
@@ -268,7 +271,10 @@ impl App {
             usb: Default::default(),
             migrate: Default::default(),
             settings_scr: Default::default(),
-            app_prefs: settings::load(&data.root, "app"),
+            streets: Default::default(),
+            app_prefs,
+            capture: Default::default(),
+            other: Default::default(),
         };
         cc.egui_ctx.set_zoom_factor(app.app_prefs.zoom.clamp(0.8, 1.5));
         settingscr::trim_later(app.loader_cache(), app.app_prefs.cache_limit_mb);
@@ -364,12 +370,21 @@ impl App {
         lines.push(format!("screen={:?}", self.screen));
         lines.push(format!("exit_ask={}", self.exit_ask));
         lines.push(format!(
+            "theme={} shown={} font={}",
+            self.app_prefs.theme,
+            colors::THEMES[colors::now()].id,
+            self.app_prefs.font
+        ));
+        lines.push(format!(
             "ai.loaded={} ai.missing={} ai.busy={:?} ai.note={:?}",
             self.ai.overview.is_some(),
             self.ai.overview.as_ref().map_or(0, |o| o.missing_recommended().len()),
             self.ai.busy.as_ref().map(|b| &b.0),
             self.ai.note
         ));
+        lines.push(self.streets.state_text());
+        lines.push(self.capture.state_text());
+        lines.push(self.other.state_text());
         lines.extend(self.screen_state());
         if let Some(l) = &self.listing {
             lines.push(format!("folder={}", browse::shown(&l.path)));
@@ -505,6 +520,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.marks.follow_moves();
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if let Some(d) = &mut self.driver {
             // Keep running while covered by other windows (the user keeps working during a test).
@@ -518,6 +537,9 @@ impl eframe::App for App {
         if self.driver.as_ref().is_some_and(|d| d.want_state) {
             self.write_state();
         }
+        let photos = self.viewer.is_some() || self.slideshow.is_some() || self.compare.is_some();
+        look::theme(&ctx, &self.app_prefs.theme, photos);
+        otherscr::update(self, &ctx);
         self.take_finished(&ctx);
         self.ai.poll(&self.data_root, &ctx);
         if self.migrate.poll(&ctx) {
@@ -527,7 +549,7 @@ impl eframe::App for App {
         }
         self.guard_close(&ctx);
         self.exit_question(&ctx);
-        if self.marks.poll() {
+        if self.marks.follow_moves() | self.marks.poll() {
             self.refilter_pending = true;
         }
         if self.refilter_pending && self.viewer.is_none() && self.slideshow.is_none() {
@@ -568,6 +590,9 @@ impl eframe::App for App {
                 }
             }
             return;
+        }
+        if self.dialog.is_none() && ctx.input(|i| pressed(i, Key::F12).is_some()) {
+            otherscr::switch(self);
         }
         if self.viewer.is_some() {
             let mut v = self.viewer.take();
@@ -619,50 +644,11 @@ pub fn fit(size: Vec2, area: Rect) -> Rect {
     Rect::from_center_size(area.center(), size * s)
 }
 
-/// The ChronoSort UI font (Inter + Tabler icons, built by fonts/build_font.py) first; egui's own fonts
-/// stay behind it as a fallback. Embedded in the exe: nothing to install, nothing read from the PC.
-fn fonts(ctx: &egui::Context) {
-    use egui::{FontData, FontFamily};
-    use std::sync::Arc;
-    let mut f = egui::FontDefinitions::default();
-    f.font_data
-        .insert("cs-ui".into(), Arc::new(FontData::from_static(include_bytes!("../fonts/ChronoSortUI-Regular.ttf"))));
-    f.font_data.insert(
-        "cs-ui-semibold".into(),
-        Arc::new(FontData::from_static(include_bytes!("../fonts/ChronoSortUI-SemiBold.ttf"))),
-    );
-    let fallback = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    if let Some(p) = f.families.get_mut(&FontFamily::Proportional) {
-        p.insert(0, "cs-ui".into());
-    }
-    let mut bold = vec!["cs-ui-semibold".to_string()];
-    bold.extend(fallback);
-    f.families.insert(FontFamily::Name(BOLD.into()), bold);
-    ctx.set_fonts(f);
-}
-
 /// Font family name of the SemiBold weight (headings, buttons that matter).
 pub const BOLD: &str = "bold";
 
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name(BOLD.into()))
-}
-
-fn style(ctx: &egui::Context) {
-    fonts(ctx);
-    ctx.set_visuals(egui::Visuals::dark());
-    ctx.all_styles_mut(|s| {
-        use egui::TextStyle::*;
-        s.text_styles.insert(Body, FontId::proportional(16.0));
-        s.text_styles.insert(Button, FontId::proportional(16.0));
-        s.text_styles.insert(Small, FontId::proportional(13.0));
-        s.text_styles.insert(Heading, bold(22.0));
-        s.spacing.button_padding = vec2(10.0, 5.0);
-        s.spacing.interact_size.y = 28.0;
-        s.visuals.panel_fill = colors::PANEL;
-        s.visuals.selection.bg_fill = colors::ACCENT;
-        s.visuals.override_text_color = Some(colors::TEXT);
-    });
 }
 
 fn main() -> eframe::Result {
@@ -684,7 +670,7 @@ fn main() -> eframe::Result {
             "ChronoSort",
             options,
             Box::new(|cc| {
-                style(&cc.egui_ctx);
+                look::start(&cc.egui_ctx, "", "");
                 Ok(Box::new(sheet::Sheet))
             }),
         );
@@ -692,6 +678,8 @@ fn main() -> eframe::Result {
     let data = data::data_dirs();
     if let Ok(d) = &data {
         install_crash_log(d.root.join("logs"));
+        // On a stick with another drive letter than last time: remembered folders follow. Not worth stopping for.
+        let _ = cs_app::roam::follow_drive(&d.root);
     }
     match data {
         Ok(d) => eframe::run_native("ChronoSort", options, Box::new(move |cc| Ok(Box::new(App::new(cc, d, start))))),
@@ -699,7 +687,7 @@ fn main() -> eframe::Result {
             "ChronoSort",
             options,
             Box::new(move |cc| {
-                style(&cc.egui_ctx);
+                look::start(&cc.egui_ctx, "", "");
                 Ok(Box::new(Fatal(msg)))
             }),
         ),

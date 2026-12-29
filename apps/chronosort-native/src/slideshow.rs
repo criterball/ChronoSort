@@ -56,6 +56,8 @@ pub struct Options {
     pub caption: Caption,
     pub music: Vec<PathBuf>,
     pub volume: u32,
+    /// Play on the other screen when there is one.
+    pub other_screen: bool,
 }
 
 impl Default for Options {
@@ -70,6 +72,7 @@ impl Default for Options {
             caption: Caption::None,
             music: Vec::new(),
             volume: 70,
+            other_screen: false,
         }
     }
 }
@@ -100,6 +103,8 @@ pub struct Slideshow {
     last_pointer: Option<egui::Pos2>,
     started_full: bool,
     was_fullscreen: bool,
+    /// The screen the window was on before.
+    home: usize,
     music: Option<Music>,
     player: Option<Player>,
     note: String,
@@ -140,6 +145,7 @@ impl Slideshow {
             last_pointer: None,
             started_full: false,
             was_fullscreen: false,
+            home: 0,
             music: None,
             player: None,
             note: String::new(),
@@ -214,7 +220,8 @@ impl Slideshow {
         let test = std::env::var_os("CHRONOSORT_DRIVE").is_some();
         if !test {
             self.was_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+            crate::otherscr::fill_screen(app, ctx, self.opt.other_screen);
+            self.home = app.other.here();
             self.started_full = true;
         }
         cs_platform::keep_awake(true);
@@ -317,6 +324,9 @@ show.seconds={}",
         cs_platform::keep_awake(false);
         if self.started_full && !self.was_fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        } else if self.started_full && self.opt.other_screen {
+            // The viewer behind it fills the screen it came from.
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetMonitor(self.home));
         }
         crate::settings::save(&app.data_root, "slideshow", &self.opt);
         Outcome::Closed(self.cur().map(|e| e.path.clone()))
@@ -543,8 +553,8 @@ show.seconds={}",
                                 }
                                 if ui
                                     .add(
-                                        egui::Button::new(RichText::new("Close").size(17.0).color(Color32::WHITE))
-                                            .fill(colors::ACCENT),
+                                        egui::Button::new(RichText::new("Close").size(17.0).color(colors::on_accent()))
+                                            .fill(colors::accent()),
                                     )
                                     .clicked()
                                 {
@@ -657,7 +667,7 @@ show.seconds={}",
                                 }
                             }
                             if self.paused {
-                                ui.label(RichText::new("Paused").size(15.0).color(colors::MUTED));
+                                ui.label(RichText::new("Paused").size(15.0).color(colors::muted()));
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let stop = egui::Button::new(
@@ -680,7 +690,7 @@ show.seconds={}",
         egui::Modal::new(Id::unique("show-setup")).show(ctx, |ui| {
             ui.set_width(520.0);
             ui.label(RichText::new(format!("{}  Slideshow", icons::SLIDESHOW)).font(bold(20.0)));
-            ui.label(RichText::new(self.count_text()).color(colors::MUTED));
+            ui.label(RichText::new(self.count_text()).color(colors::muted()));
             ui.add_space(8.0);
             ui.add(egui::Slider::new(&mut self.opt.seconds, 1..=60).suffix(" s").text("Show each photo for"));
             ui.horizontal(|ui| {
@@ -714,11 +724,14 @@ show.seconds={}",
                 ui.checkbox(&mut self.opt.shuffle, "Random order");
                 ui.checkbox(&mut self.opt.repeat, "Start again at the end");
             });
+            if app.other.other().is_some() {
+                ui.checkbox(&mut self.opt.other_screen, "On the other screen");
+            }
             ui.add_space(6.0);
-            ui.label(RichText::new("MUSIC").font(bold(12.0)).color(colors::MUTED));
+            ui.label(RichText::new("MUSIC").font(bold(12.0)).color(colors::muted()));
             ui.horizontal_wrapped(|ui| {
                 if self.opt.music.is_empty() {
-                    ui.label(RichText::new("No music").color(colors::MUTED));
+                    ui.label(RichText::new("No music").color(colors::muted()));
                 } else {
                     let names: Vec<String> = self
                         .opt
@@ -742,13 +755,13 @@ show.seconds={}",
                 if !self.opt.music.is_empty() && ui.button("No music").clicked() {
                     self.opt.music.clear();
                 }
-                ui.label(RichText::new("MP3, M4A, WAV, WMA or FLAC from this PC").size(12.5).color(colors::MUTED));
+                ui.label(RichText::new("MP3, M4A, WAV, WMA or FLAC from this PC").size(12.5).color(colors::muted()));
             });
             if !self.opt.music.is_empty() {
                 ui.add(egui::Slider::new(&mut self.opt.volume, 0..=100).suffix(" %").text("Music volume"));
             }
             if !self.note.is_empty() {
-                ui.colored_label(colors::RED, &self.note);
+                ui.colored_label(colors::red_text(), &self.note);
             }
             ui.add_space(6.0);
             ui.label(
@@ -756,7 +769,7 @@ show.seconds={}",
                     "While it plays: Space pause · ← → back / next · + − faster / slower · M music on/off · Esc stop",
                 )
                 .size(12.5)
-                .color(colors::MUTED),
+                .color(colors::muted()),
             );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -767,9 +780,9 @@ show.seconds={}",
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("{}  Start  (Enter)", icons::PLAY)).color(Color32::WHITE),
+                                RichText::new(format!("{}  Start  (Enter)", icons::PLAY)).color(colors::on_accent()),
                             )
-                            .fill(colors::ACCENT),
+                            .fill(colors::accent()),
                         )
                         .clicked()
                     {

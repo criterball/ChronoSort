@@ -293,6 +293,12 @@ impl Db {
         Ok(self.conn.query_row("SELECT MAX(id) FROM runs", [], |r| r.get(0))?)
     }
 
+    /// The folders of a run: (source, destination).
+    pub fn run_roots(&self, run_id: i64) -> Result<Option<(String, String)>> {
+        let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+        Ok(self.conn.query_row("SELECT source_root, dest_root FROM runs WHERE id = ?1", [run_id], row).optional()?)
+    }
+
     pub fn run_mode(&self, run_id: i64) -> Result<Option<String>> {
         Ok(self.conn.query_row("SELECT mode FROM runs WHERE id = ?1", [run_id], |r| r.get(0)).optional()?)
     }

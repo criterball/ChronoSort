@@ -156,13 +156,13 @@ impl PrintDlg {
             } else {
                 format!("{} photos", self.files.len())
             };
-            ui.label(RichText::new(what).color(colors::MUTED));
+            ui.label(RichText::new(what).color(colors::muted()));
             ui.add_space(6.0);
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(380.0);
                     if self.all.len() > 1 && self.one.len() == 1 {
-                        ui.label(RichText::new("PRINT").font(bold(12.0)).color(colors::MUTED));
+                        ui.label(RichText::new("PRINT").font(bold(12.0)).color(colors::muted()));
                         ui.horizontal(|ui| {
                             ui.radio_value(&mut self.use_all, false, "This photo");
                             ui.radio_value(
@@ -173,7 +173,7 @@ impl PrintDlg {
                         });
                         ui.add_space(4.0);
                     }
-                    ui.label(RichText::new("LAYOUT").font(bold(12.0)).color(colors::MUTED));
+                    ui.label(RichText::new("LAYOUT").font(bold(12.0)).color(colors::muted()));
                     ui.radio_value(&mut self.kind, 0, "One photo per page (the page turns with the photo)");
                     ui.radio_value(&mut self.kind, 1, "Two photos per page");
                     ui.radio_value(&mut self.kind, 2, "Four photos per page");
@@ -192,7 +192,7 @@ impl PrintDlg {
                         });
                     });
                     ui.add_space(6.0);
-                    ui.label(RichText::new("PHOTO").font(bold(12.0)).color(colors::MUTED));
+                    ui.label(RichText::new("PHOTO").font(bold(12.0)).color(colors::muted()));
                     ui.radio_value(&mut self.fill, false, "Fit: the whole photo, white edges where needed");
                     ui.radio_value(&mut self.fill, true, "Fill: no white edges, the photo's edges may be cut");
                     if self.kind >= 4 {
@@ -207,7 +207,7 @@ impl PrintDlg {
                         ui.checkbox(&mut self.captions, "Print the file name under each photo");
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new("PAPER").font(bold(12.0)).color(colors::MUTED));
+                    ui.label(RichText::new("PAPER").font(bold(12.0)).color(colors::muted()));
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut self.paper, Paper::A4, "A4");
                         ui.radio_value(&mut self.paper, Paper::Letter, "Letter");
@@ -224,7 +224,7 @@ impl PrintDlg {
                             if self.pages == 1 { "" } else { "s" }
                         ))
                         .font(bold(12.0))
-                        .color(colors::MUTED),
+                        .color(colors::muted()),
                     );
                     let (r, _) = ui.allocate_exact_size(egui::vec2(340.0, 340.0), egui::Sense::hover());
                     ui.painter().rect_filled(r, 4.0, Color32::from_gray(40));
@@ -244,13 +244,13 @@ impl PrintDlg {
                             egui::Align2::CENTER_CENTER,
                             "…",
                             egui::FontId::proportional(28.0),
-                            colors::MUTED,
+                            colors::muted(),
                         );
                     }
                 });
             });
             if let Some(e) = &self.error {
-                ui.colored_label(colors::RED, e);
+                ui.colored_label(colors::red_text(), e);
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -262,9 +262,10 @@ impl PrintDlg {
                     ui.label(self.busy_text);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let print =
-                        egui::Button::new(RichText::new(format!("{}  Print…", icons::PRINT)).color(Color32::WHITE))
-                            .fill(colors::ACCENT);
+                    let print = egui::Button::new(
+                        RichText::new(format!("{}  Print…", icons::PRINT)).color(colors::on_accent()),
+                    )
+                    .fill(colors::accent());
                     if ui
                         .add_enabled(!busy, print)
                         .on_hover_text("Opens the Windows Print dialog: printer, copies and settings")

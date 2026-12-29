@@ -93,6 +93,38 @@ pub fn refresh_ffmpeg(data: &Path) {
     cs_thumb::set_ffmpeg(ready_file(data, "ffmpeg", "archive"));
 }
 
+/// The Microsoft C++ runtime files the AI engine (llama.cpp) needs. Many PCs have them, a freshly set up one may not.
+const RUNTIME: [&str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
+
+/// Put this PC's copy of those files beside every engine in `<data>/tools`, so the engine also starts on a PC
+/// without them. Files already there stay. Returns the names that are still missing.
+pub fn bring_runtime(data: &Path) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if !cfg!(windows) {
+        return missing;
+    }
+    let system = std::env::var_os("SystemRoot").map(|r| PathBuf::from(r).join("System32")).unwrap_or_default();
+    for pack in std::fs::read_dir(tools_dir(data)).into_iter().flatten().flatten() {
+        let Some(server) = find_file(&pack.path(), "llama-server.exe") else { continue };
+        let Some(dir) = server.parent() else { continue };
+        for name in RUNTIME {
+            let dst = dir.join(name);
+            if dst.is_file() {
+                continue;
+            }
+            let part = dir.join(format!("{name}.part"));
+            let ok = std::fs::copy(system.join(name), &part).and_then(|_| std::fs::rename(&part, &dst)).is_ok();
+            if !ok {
+                let _ = std::fs::remove_file(&part);
+                if !missing.contains(&name) {
+                    missing.push(name);
+                }
+            }
+        }
+    }
+    missing
+}
+
 /// First file called `name` below `dir` (archives may or may not have a top folder).
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     let mut stack = vec![dir.to_path_buf()];
@@ -186,6 +218,9 @@ pub fn download(data: &Path, pack: &str, progress: &dyn Fn(ModelProgress), cance
     let mut linked = cs_ai::Linked::load(&file).map_err(err)?;
     let dir = pack_home(data, p);
     std::fs::create_dir_all(&dir).map_err(err)?;
+    if let Some(f) = p.files.iter().find(|f| crate::too_big_for(&dir, f.bytes.unwrap_or(0))) {
+        return Err(format!("{} is {:.1} GB. {}", f.name, f.bytes.unwrap_or(0) as f64 / 1e9, crate::USE_EXFAT));
+    }
     // Free space: what is still missing, plus 1 GB to spare.
     let todo: Vec<_> = p
         .files
@@ -241,7 +276,9 @@ pub fn download(data: &Path, pack: &str, progress: &dyn Fn(ModelProgress), cance
             cs_ai::unpack::extract_zip(&dest, &app_dir).map_err(err)?;
             let _ = std::fs::remove_file(&dest);
             let entry = p.entry.as_deref().ok_or("no entry")?;
-            find_file(&app_dir, entry).ok_or_else(|| format!("{entry} is missing from the download"))?
+            let found = find_file(&app_dir, entry).ok_or_else(|| format!("{entry} is missing from the download"))?;
+            bring_runtime(data);
+            found
         } else {
             dest
         };
@@ -314,6 +351,21 @@ mod tests {
         assert!(o.packs.iter().all(|p| p.status != cs_ai::PackStatus::Ready));
         assert!(d.path().join("models").is_dir());
         assert_eq!(ready_file(d.path(), "faces-opencv", "detector"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_engine_brings_its_runtime() {
+        let d = tempfile::tempdir().unwrap();
+        let app = d.path().join("tools/llama-cpp-cpu/app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("llama-server.exe"), b"x").unwrap();
+        std::fs::write(app.join("msvcp140.dll"), b"own").unwrap();
+        let missing = bring_runtime(d.path());
+        assert_eq!(std::fs::read(app.join("msvcp140.dll")).unwrap(), b"own", "never replaced");
+        for n in RUNTIME {
+            assert!(app.join(n).is_file() || missing.contains(&n), "{n}");
+        }
     }
 
     #[test]

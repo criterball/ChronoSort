@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/chronosort-cli", "apps/chronosort-app/src-tauri", "apps/chronosort-native"]
+members = ["crates/*", "apps/chronosort-cli", "apps/chronosort-native"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,6 +20,15 @@ codegen-units = 1
 strip = true
 
 # The egui fork (chronosort-native) builds on storytold's winit fork, like craft-libs does.
-# Tauri uses tao, not winit, so the old app is not affected.
 [patch.crates-io]
 winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+
+# The map draws millions of points and the tests would crawl without optimisation.
+[profile.dev.package.cs-map]
+opt-level = 3
+[profile.dev.package.tiny-skia]
+opt-level = 3
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3

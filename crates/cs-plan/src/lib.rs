@@ -18,6 +18,7 @@ use std::path::Path;
 use unicode_normalization::UnicodeNormalization;
 
 mod naming;
+use naming::FolderNames;
 pub use naming::{Naming, NamingError};
 
 /// Folder ChronoSort keeps inside the destination (journal, reports).
@@ -33,8 +34,23 @@ pub enum MonthPolicy {
     Keep,
 }
 
+/// Where the files go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub enum Place {
+    /// Into another folder (copy or move).
+    #[default]
+    Elsewhere,
+    /// Year folders inside the source folder itself: the files are only renamed there.
+    YearsHere,
+    /// Every file stays in its folder and only gets a new name.
+    NamesOnly,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlanOptions {
+    pub place: Place,
+    /// Name of the source folder itself, for photos that lie directly in it (naming after the folder).
+    pub root_name: String,
     pub months: MonthPolicy,
     pub naming: Naming,
     /// Accept the suggested year for review items (CLI/testing; the app uses `resolutions`).
@@ -45,7 +61,14 @@ pub struct PlanOptions {
 
 impl Default for PlanOptions {
     fn default() -> Self {
-        Self { months: MonthPolicy::Ask, naming: Naming::Keep, accept_suggested: false, resolutions: HashMap::new() }
+        Self {
+            place: Place::Elsewhere,
+            root_name: String::new(),
+            months: MonthPolicy::Ask,
+            naming: Naming::Keep,
+            accept_suggested: false,
+            resolutions: HashMap::new(),
+        }
     }
 }
 
@@ -86,6 +109,10 @@ pub enum Skipped {
     Junk {
         src_rel: String,
     },
+    /// Sorting in place: no photo or video (a document …), so it stays where it is, under its own name.
+    NotMedia {
+        src_rel: String,
+    },
 }
 
 /// The source is organised in month folders: ask before flattening.
@@ -103,6 +130,8 @@ pub struct Plan {
     pub month_question: Option<MonthQuestion>,
     pub total_bytes: u64,
     pub notes: Vec<String>,
+    /// Sorting in place: files that are where they belong already.
+    pub already_placed: usize,
 }
 
 impl Plan {
@@ -200,6 +229,10 @@ fn main_member<'a>(members: &[&'a ItemReport]) -> &'a ItemReport {
     members.iter().min_by_key(|i| (rank(i), i.rel_path.clone())).unwrap()
 }
 
+pub(crate) fn is_media(i: &ItemReport) -> bool {
+    matches!(i.kind, MediaKind::Image | MediaKind::Video)
+}
+
 fn file_name(rel: &str) -> &str {
     rel.rsplit('/').next().unwrap_or(rel)
 }
@@ -213,10 +246,13 @@ fn split_ext(name: &str) -> (&str, &str) {
 }
 
 pub fn build(items: &[ItemReport], dest: &Path, opts: &PlanOptions) -> io::Result<Plan> {
-    let mut plan = Plan { files: vec![], skipped: vec![], month_question: None, total_bytes: 0, notes: vec![] };
+    let mut plan =
+        Plan { files: vec![], skipped: vec![], month_question: None, total_bytes: 0, notes: vec![], already_placed: 0 };
+    let here = opts.place != Place::Elsewhere;
 
     // ---- duplicates first (no redundant data) --------------------------------------
-    let sizes: HashSet<u64> = items.iter().filter(|i| i.kind != MediaKind::Junk).map(|i| i.size).collect();
+    // In place nothing is copied, so there is nothing to compare with: only the names are needed.
+    let sizes: HashSet<u64> = items.iter().filter(|i| !here && i.kind != MediaKind::Junk).map(|i| i.size).collect();
     let dest_idx = index_destination(dest, &sizes)?;
     let mut groups: BTreeMap<&str, Vec<&ItemReport>> = BTreeMap::new();
     for i in items {
@@ -231,9 +267,22 @@ pub fn build(items: &[ItemReport], dest: &Path, opts: &PlanOptions) -> io::Resul
     let mut months_seen: BTreeMap<String, usize> = BTreeMap::new();
     // Deterministic order: by first source path in the group.
     let mut ordered: Vec<Vec<&ItemReport>> = groups.into_values().collect();
-    ordered.sort_by(|a, b| a[0].rel_path.cmp(&b[0].rel_path));
+    if matches!(opts.naming, Naming::Folder { .. }) {
+        // Numbered in the order people expect: IMG_2 before IMG_10.
+        ordered.sort_by_cached_key(|g| naming::natural(&g[0].rel_path));
+    } else {
+        ordered.sort_by(|a, b| a[0].rel_path.cmp(&b[0].rel_path));
+    }
+    let mut numbers = FolderNames::new(&opts.naming, &opts.root_name, ordered.iter().map(|g| main_member(g)));
+    let mut twins = 0;
+    let mut others = 0;
 
     for members in ordered {
+        if here && !members.iter().any(|m| is_media(m)) {
+            others += members.len();
+            plan.skipped.extend(members.iter().map(|m| Skipped::NotMedia { src_rel: m.rel_path.clone() }));
+            continue;
+        }
         // A group is skipped only if *every* member is redundant; if anything
         // differs (e.g. an edited sidecar) the whole group is kept together.
         let redundancy: Vec<Option<Skipped>> = members
@@ -248,7 +297,9 @@ pub fn build(items: &[ItemReport], dest: &Path, opts: &PlanOptions) -> io::Resul
                 }
             })
             .collect();
-        if redundancy.iter().all(Option::is_some) {
+        if here {
+            twins += redundancy.iter().flatten().count();
+        } else if redundancy.iter().all(Option::is_some) {
             plan.skipped.extend(redundancy.into_iter().flatten());
             continue;
         }
@@ -256,7 +307,11 @@ pub fn build(items: &[ItemReport], dest: &Path, opts: &PlanOptions) -> io::Resul
         // ---- year -------------------------------------------------------------------
         let main = main_member(&members);
         let resolved = members.iter().find_map(|m| opts.resolutions.get(&m.rel_path).copied());
-        let Some(year) = resolved.or_else(|| year_of(&main.decision, opts.accept_suggested)) else {
+        let known = resolved.or_else(|| year_of(&main.decision, opts.accept_suggested));
+        // A new name in the same folder needs no year.
+        let known = known
+            .or_else(|| (opts.place == Place::NamesOnly).then(|| year_of(&main.decision, true).unwrap_or_default()));
+        let Some(year) = known else {
             for m in &members {
                 let (suggested, reason) = match &m.decision {
                     Decision::Review { suggested, reason, .. } => (*suggested, reason.clone()),
@@ -269,7 +324,9 @@ pub fn build(items: &[ItemReport], dest: &Path, opts: &PlanOptions) -> io::Resul
 
         // ---- folder -----------------------------------------------------------------
         let mut dir = year.to_string();
-        if let Some((tree, month)) = month_folder(&main.rel_path, year) {
+        if opts.place == Place::NamesOnly {
+            dir = main.rel_path.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string());
+        } else if let Some((tree, month)) = month_folder(&main.rel_path, year) {
             *months_seen.entry(tree).or_default() += members.len();
             if opts.months == MonthPolicy::Keep {
                 dir = format!("{year}/{}", naming::sanitize(&month));
@@ -279,7 +336,11 @@ pub fn build(items: &[ItemReport], dest: &Path, opts: &PlanOptions) -> io::Resul
         // ---- names ------------------------------------------------------------------
         let main_name = file_name(&main.rel_path);
         let (main_stem, _) = split_ext(main_name);
-        let new_stem = opts.naming.stem_for(main, year).unwrap_or_else(|| main_stem.to_string());
+        let place = |n: &str| if dir.is_empty() { n.to_string() } else { format!("{dir}/{n}") };
+        // In place, a file may keep a name it has itself.
+        let own: HashSet<String> =
+            if here { members.iter().map(|m| name_key(&m.rel_path)).collect() } else { HashSet::new() };
+        let base = numbers.base(main);
         let member_names = |stem: &str| -> Vec<String> {
             members
                 .iter()
@@ -296,15 +357,25 @@ pub fn build(items: &[ItemReport], dest: &Path, opts: &PlanOptions) -> io::Resul
                 })
                 .collect()
         };
-        let mut names = member_names(&new_stem);
         let free = |names: &[String], taken: &HashSet<String>| {
-            let keys: Vec<String> = names.iter().map(|n| name_key(&format!("{dir}/{n}"))).collect();
+            let keys: Vec<String> = names.iter().map(|n| name_key(&place(n))).collect();
             let unique: HashSet<&String> = keys.iter().collect();
-            unique.len() == keys.len() && keys.iter().all(|k| !taken.contains(k))
+            unique.len() == keys.len() && keys.iter().all(|k| !taken.contains(k) || own.contains(k))
         };
+        let new_stem = match &base {
+            // Folder name and the next number that is free.
+            Some(b) => loop {
+                let s = numbers.next(&dir, b);
+                if free(&member_names(&s), &taken) {
+                    break s;
+                }
+            },
+            None => opts.naming.stem_for(main, year).unwrap_or_else(|| main_stem.to_string()),
+        };
+        let mut names = member_names(&new_stem);
         // Why the name had to change, for the preview.
         let taken_by = (!free(&names, &taken)).then(|| {
-            let in_dest = names.iter().any(|nm| dest_idx.names.contains(&name_key(&format!("{dir}/{nm}"))));
+            let in_dest = names.iter().any(|nm| dest_idx.names.contains(&name_key(&place(nm))));
             if in_dest { "destination" } else { "this_run" }
         });
         let mut n = 0;
@@ -313,8 +384,12 @@ pub fn build(items: &[ItemReport], dest: &Path, opts: &PlanOptions) -> io::Resul
             names = member_names(&format!("{new_stem}_{n}"));
         }
         for (m, name) in members.iter().zip(names) {
-            let dst_rel = format!("{dir}/{name}");
+            let dst_rel = place(&name);
             taken.insert(name_key(&dst_rel));
+            if here && name_key(&dst_rel) == name_key(&m.rel_path) {
+                plan.already_placed += 1;
+                continue;
+            }
             plan.total_bytes += m.size;
             plan.files.push(PlannedFile {
                 src_rel: m.rel_path.clone(),
@@ -333,23 +408,55 @@ pub fn build(items: &[ItemReport], dest: &Path, opts: &PlanOptions) -> io::Resul
     if matches!(opts.naming, Naming::DateTime | Naming::Template(_)) {
         plan.notes.push("files without a known date and time keep their original name".into());
     }
+    if others > 0 {
+        plan.notes.push(match others {
+            1 => "1 file is no photo or video: it stays where it is, under its own name".to_string(),
+            n => format!("{n} files are no photos or videos: they stay where they are, under their own names"),
+        });
+    }
+    if twins > 0 {
+        plan.notes.push(format!(
+            "{twins} exact duplicates are sorted too, nothing is thrown away; “Find duplicates” deals with them"
+        ));
+    }
     Ok(plan)
 }
 
 /// Up to `n` examples of (current name, new name) for a naming choice, taken
 /// from files with a confident year (for the live preview in the app).
 pub fn naming_preview(items: &[ItemReport], naming: &Naming, n: usize) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for i in items.iter().filter(|i| matches!(i.kind, MediaKind::Image | MediaKind::Video)) {
-        let Decision::Auto { year, .. } = i.decision else { continue };
+    let (mut out, mut same) = (Vec::new(), Vec::new());
+    let of_folder = matches!(naming, Naming::Folder { .. });
+    let mut media: Vec<&ItemReport> = items.iter().filter(|i| is_media(i)).collect();
+    if of_folder {
+        media.sort_by_cached_key(|i| naming::natural(&i.rel_path));
+    }
+    let mut numbers = FolderNames::new(naming, "", media.iter().copied());
+    for i in media {
+        let year = match i.decision {
+            Decision::Auto { year, .. } => year,
+            _ if of_folder => 0,
+            _ => continue,
+        };
         let name = file_name(&i.rel_path);
         let (stem, ext) = split_ext(name);
-        let new_stem = naming.stem_for(i, year).unwrap_or_else(|| stem.to_string());
-        out.push((name.to_string(), format!("{new_stem}{ext}")));
-        if out.len() == n {
+        let new_stem = match numbers.base(i) {
+            Some(b) => numbers.next("", &b),
+            // Show what changes, not the files that keep their name.
+            None if of_folder => continue,
+            None => naming.stem_for(i, year).unwrap_or_else(|| stem.to_string()),
+        };
+        let to = &mut if new_stem == stem { &mut same } else { &mut out };
+        if to.len() < n {
+            to.push((name.to_string(), format!("{new_stem}{ext}")));
+        }
+        // Names that change first; there may be none (keep the original names).
+        if out.len() == n || *naming == Naming::Keep && same.len() == n {
             break;
         }
     }
+    out.extend(same);
+    out.truncate(n);
     out
 }
 
@@ -414,6 +521,104 @@ mod tests {
         let p = build(&[item("A/DSC_0001.jpg", 2005, "a")], d.path(), &PlanOptions::default()).unwrap();
         assert_eq!(dsts(&p), ["2005/DSC_0001_1.jpg"], "the existing file is never overwritten");
         assert_eq!(p.files[0].name_taken_by, Some("destination"));
+    }
+
+    /// A photo without any date of its own.
+    fn plain(rel: &str, year: i16, hash: &str) -> ItemReport {
+        let mut i = item(rel, year, hash);
+        i.evidence = vec![Evidence {
+            source: DateSource::FolderPath,
+            date: PartialDate::ymd_hms(year, 7, 14, 0, 0, 0),
+            weight: 0.85,
+            note: String::new(),
+        }];
+        i
+    }
+
+    #[test]
+    fn names_after_the_folder() {
+        let items = vec![
+            plain("2005-07-14 Beach/IMG_10.jpg", 2005, "a"),
+            plain("2005-07-14 Beach/IMG_2.jpg", 2005, "b"),
+            plain("2005-07-14 Beach/DCIM/x.jpg", 2005, "c"),
+            item("2005-07-14 Beach/dated.jpg", 2005, "d"),
+            plain("2005/07 July/y.jpg", 2005, "e"),
+            plain("other/2005-07-14 beach/z.jpg", 2005, "f"),
+            plain("loose.jpg", 2005, "g"),
+        ];
+        let d = tempfile::tempdir().unwrap();
+        let mut o = PlanOptions {
+            naming: Naming::Folder { all: false },
+            root_name: "Old prints".into(),
+            months: MonthPolicy::Flatten,
+            ..Default::default()
+        };
+        let p = build(&items, d.path(), &o).unwrap();
+        let to: HashMap<&str, &str> = p.files.iter().map(|f| (f.src_rel.as_str(), f.dst_rel.as_str())).collect();
+        assert_eq!(to["2005-07-14 Beach/DCIM/x.jpg"], "2005/2005-07-14 Beach 001.jpg");
+        assert_eq!(to["2005-07-14 Beach/IMG_2.jpg"], "2005/2005-07-14 Beach 002.jpg");
+        assert_eq!(to["2005-07-14 Beach/IMG_10.jpg"], "2005/2005-07-14 Beach 003.jpg");
+        assert_eq!(to["2005-07-14 Beach/dated.jpg"], "2005/dated.jpg", "it has a date of its own");
+        assert_eq!(to["2005/07 July/y.jpg"], "2005/2005 07 July 001.jpg");
+        assert_eq!(to["other/2005-07-14 beach/z.jpg"], "2005/2005-07-14 beach 004.jpg", "no two alike");
+        assert_eq!(to["loose.jpg"], "2005/Old prints 001.jpg");
+        o.naming = Naming::Folder { all: true };
+        assert!(build(&items, d.path(), &o).unwrap().files.iter().all(|f| !f.dst_rel.contains("dated")));
+    }
+
+    #[test]
+    fn in_place() {
+        let d = tempfile::tempdir().unwrap();
+        let mut twin = item("B/two.jpg", 2005, "a");
+        twin.duplicate_of = Some("A/one.jpg".into());
+        let items = vec![
+            item("A/one.jpg", 2005, "a"),
+            twin,
+            item("2005/there.jpg", 2005, "c"),
+            item("2006/wrong.jpg", 2005, "d"),
+            item("C/there.jpg", 2005, "e"),
+        ];
+        for i in &items {
+            let p = d.path().join(&i.rel_path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"0123456789").unwrap();
+        }
+        let years = PlanOptions { place: Place::YearsHere, ..Default::default() };
+        let p = build(&items, d.path(), &years).unwrap();
+        assert_eq!(dsts(&p), ["2005/wrong.jpg", "2005/one.jpg", "2005/two.jpg", "2005/there_1.jpg"]);
+        assert_eq!((p.already_placed, p.skipped.len()), (1, 0));
+        // New names only: every file stays in its folder; a second time there is nothing left to do.
+        let names = PlanOptions { place: Place::NamesOnly, naming: Naming::Folder { all: true }, ..Default::default() };
+        let mut undated = items.clone();
+        undated[0].decision = Decision::Review { suggested: None, reason: "none".into(), confidence: 0.0 };
+        let p = build(&undated, d.path(), &names).unwrap();
+        assert_eq!(dsts(&p), ["2005/2005 001.jpg", "2006/2006 001.jpg", "A/A 001.jpg", "B/B 001.jpg", "C/C 001.jpg"]);
+        let after: Vec<ItemReport> = p.files.iter().map(|f| plain(&f.dst_rel, 2005, "x")).collect();
+        let again = build(&after, d.path(), &names).unwrap();
+        assert_eq!((again.files.len(), again.already_placed), (0, 5));
+    }
+
+    #[test]
+    fn documents_stay_in_place() {
+        let mut doc = plain("2005-07-14 Beach/letter.docx", 2005, "a");
+        doc.kind = MediaKind::Unknown;
+        let mut lone = plain("2005-07-14 Beach/old.xmp", 2005, "b");
+        lone.kind = MediaKind::Sidecar;
+        let items = vec![doc, lone, plain("2005-07-14 Beach/x.jpg", 2005, "c")];
+        let d = tempfile::tempdir().unwrap();
+        for place in [Place::YearsHere, Place::NamesOnly] {
+            let o = PlanOptions { place, naming: Naming::Folder { all: true }, ..Default::default() };
+            // Not even with a year given by the user.
+            let o = PlanOptions { resolutions: HashMap::from([(items[0].rel_path.clone(), 1999)]), ..o };
+            let p = build(&items, d.path(), &o).unwrap();
+            assert_eq!(p.files.len(), 1);
+            assert!(p.files[0].dst_rel.ends_with("/2005-07-14 Beach 001.jpg"), "documents take no number");
+            assert_eq!(p.skipped.iter().filter(|s| matches!(s, Skipped::NotMedia { .. })).count(), 2);
+        }
+        // Copied elsewhere they go along, but a letter keeps its name.
+        let o = PlanOptions { naming: Naming::Folder { all: true }, ..Default::default() };
+        let p = build(&items, d.path(), &o).unwrap();
+        assert_eq!(dsts(&p), ["2005/letter.docx", "2005/old.xmp", "2005/2005-07-14 Beach 001.jpg"]);
     }
 
     #[test]

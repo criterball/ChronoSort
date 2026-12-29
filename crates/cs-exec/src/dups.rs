@@ -42,6 +42,9 @@ pub struct DupReport {
     pub bytes_freed: u64,
     /// (path, reason) for anything left untouched.
     pub skipped: Vec<(String, String)>,
+    /// Files moved into the folder for extras: (from, to), in order.
+    #[serde(skip)]
+    pub relocated: Vec<(PathBuf, PathBuf)>,
 }
 
 fn is_cross_device(e: &io::Error) -> bool {
@@ -121,7 +124,12 @@ pub fn resolve_duplicates(
                         Ok(()) => Ok(()),
                         // Different drive: verified copy, then the original goes to the trash.
                         Err(e) if is_cross_device(&e) => match copy_verified(src, &dst) {
-                            Ok(CopyResult::Copied { .. }) => trash(src),
+                            // If the original has to stay, the new copy goes again.
+                            Ok(CopyResult::Copied { .. }) => trash(src).inspect_err(|_| {
+                                if src.exists() {
+                                    let _ = fs::remove_file(&dst);
+                                }
+                            }),
                             Ok(CopyResult::AlreadyPresent) => Err(io::Error::other("target name taken")),
                             Err(e) => Err(e),
                         },
@@ -131,6 +139,7 @@ pub fn resolve_duplicates(
                         Ok(()) => {
                             db.journal_set(jid, JournalState::Done, Some(expected), None)?;
                             rep.moved += 1;
+                            rep.relocated.push((src.clone(), dst));
                             rep.bytes_freed += size;
                         }
                         Err(e) => {

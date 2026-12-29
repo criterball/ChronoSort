@@ -3,7 +3,9 @@
 - **Source:** https://exiftool.org (Windows 64-bit zip via SourceForge). SHA-256 `72c29c44…804af` matches the official checksums.txt.
 - **Installed:** `<workspace>\tools\exiftool\exiftool.exe` (+ `exiftool_files\` with bundled Perl).
 - **License:** same as Perl (Artistic or GPL). It runs as a separate process, so it does not affect ChronoSort's license. Can be bundled.
-- **How we use it:** a second-opinion reader and the writer for metadata on **copies only**. A long-running `-stay_open` process is planned for Phase 1. The primary reader will be native Rust (faster, memory-safe).
+- **How we use it (since 2026-12-25):** for the "All tags" list, and to change the information in videos, HEIC, TIFF and RAW files and in the few JPEG/PNG/WebP photos our own `cs-tags` finds too unusual (UTF-16 or two-part XMP, split EXIF, AFCP attachments). It starts only when one of these comes up. In our tests it is the independent judge of `cs-tags`.
+- **Town list:** `crates/cs-geo/data/towns.bin` is the output of `exiftool -listgeo` (GeoNames data, CC BY 4.0, https://www.geonames.org), packed by `scripts/make-towns.py`.
+- **Found while comparing (13.64):** `-TAG= -TAG+=x` keeps the old list entries (use `-TAG=x` for each entry); emoji in `XPKeywords` are written wrongly; the length of the first picture in an MPF list is not updated.
 
 ## Findings so far
 - Correctly read every case in the synthetic corpus: EXIF, OffsetTime, scanner tags, NEF-as-TIFF, MP4/MOV `mvhd` (UTC), XMP sidecar, PNG-with-.jpg-extension (FileType=PNG), NFC/NFD names (with `-charset filename=utf8`).

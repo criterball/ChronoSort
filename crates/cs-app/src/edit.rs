@@ -295,7 +295,9 @@ impl Session {
         if self.has_effects() && !raw {
             shown = cs_adjust::effects::apply(&shown, &self.effects, self.layer())?;
         }
-        cs_image::preview_rgb8(&shown, PREVIEW_SIDE)
+        // In the colours of the screen; the photo itself keeps its own.
+        let rgb = cs_image::preview_rgb8(&shown, PREVIEW_SIDE)?;
+        Ok(crate::in_colours(rgb, &self.current, &cs_thumb::colour::screen()))
     }
 
     /// The picture to save: the steps, then the adjustments, then frame / watermark, at full size.

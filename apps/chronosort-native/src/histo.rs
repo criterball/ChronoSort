@@ -41,13 +41,13 @@ impl Histo {
     /// The box: brightness filled in grey, the three colours as lines, and the clipped shares below.
     pub fn paint(&self, p: &egui::Painter, r: Rect, note: Option<&str>) {
         p.rect_filled(r, 8.0, Color32::from_rgba_premultiplied(20, 22, 26, 235));
-        p.text(r.min + vec2(12.0, 8.0), Align2::LEFT_TOP, "Histogram", bold(14.0), colors::TEXT);
+        p.text(r.min + vec2(12.0, 8.0), Align2::LEFT_TOP, "Histogram", bold(14.0), colors::text());
         p.text(
             r.right_top() + vec2(-12.0, 8.0),
             Align2::RIGHT_TOP,
             "Ctrl+H",
             FontId::proportional(12.0),
-            colors::MUTED,
+            colors::muted(),
         );
         let plot = Rect::from_min_max(r.min + vec2(12.0, 30.0), r.max - vec2(12.0, 34.0));
         p.rect_filled(plot, 2.0, Color32::from_black_alpha(160));
@@ -74,7 +74,7 @@ impl Histo {
             p.add(Shape::line(line, Stroke::new(1.2, c)));
         }
         let pct = |f: f32| if f > 0.0 && f < 0.001 { "< 0.1 %".to_string() } else { format!("{:.1} %", f * 100.0) };
-        let warn = |f: f32| if f >= 0.02 { colors::FOLDER } else { colors::MUTED };
+        let warn = |f: f32| if f >= 0.02 { colors::folder() } else { colors::muted() };
         let y = r.max.y - 22.0;
         p.text(
             pos2(plot.min.x, y),
@@ -91,7 +91,7 @@ impl Histo {
             warn(self.light),
         );
         if let Some(n) = note {
-            p.text(pos2(plot.center().x, y), Align2::CENTER_CENTER, n, FontId::proportional(12.0), colors::MUTED);
+            p.text(pos2(plot.center().x, y), Align2::CENTER_CENTER, n, FontId::proportional(12.0), colors::muted());
         }
     }
 }

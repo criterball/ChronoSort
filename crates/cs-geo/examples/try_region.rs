@@ -30,16 +30,16 @@ fn main() {
     };
     let none = Default::default();
     let town = cs_geo::Target::City { place: places.search(&a[2], 1)[0].clone() };
-    let r = cs_geo::apply(et, folder, &jobs, &town, "run-1", &|_, _| {}, &none).unwrap();
+    let r = cs_geo::apply(Some(et.to_path_buf()), folder, &jobs, &town, "run-1", &|_, _| {}, &none).unwrap();
     println!("town: {} changed, failed {:?}", r.changed, r.failed);
     read("after town");
     let g = places.regions(&a[3], 1).remove(0);
     let region = cs_geo::Target::Region { name: g.name, country: g.country, code: g.code };
-    let r = cs_geo::apply(et, folder, &jobs, &region, "run-2", &|_, _| {}, &none).unwrap();
+    let r = cs_geo::apply(Some(et.to_path_buf()), folder, &jobs, &region, "run-2", &|_, _| {}, &none).unwrap();
     println!("region {:?}: {} changed, failed {:?}", region.label(), r.changed, r.failed);
     read("after region");
     let c = cs_geo::Target::Country { name: "Italy".into(), code: "IT".into() };
-    let r = cs_geo::apply(et, folder, &jobs, &c, "run-3", &|_, _| {}, &none).unwrap();
+    let r = cs_geo::apply(Some(et.to_path_buf()), folder, &jobs, &c, "run-3", &|_, _| {}, &none).unwrap();
     println!("country: {} changed, failed {:?}", r.changed, r.failed);
     read("after country only");
     for run in ["run-3", "run-2", "run-1"] {

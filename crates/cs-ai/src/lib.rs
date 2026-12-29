@@ -19,43 +19,17 @@ pub mod unpack;
 
 const GIB: f64 = (1u64 << 30) as f64;
 
-/// A file with this name next to the program switches on portable mode.
-pub const PORTABLE_MARKER: &str = "portable.txt";
-/// In portable mode everything ChronoSort keeps lives in this folder next to the program.
-pub const PORTABLE_DIR: &str = "ChronoSortData";
+/// Everything ChronoSort keeps lives in this folder next to the program, never in the PC's own folders.
+pub const DATA_DIR: &str = "ChronoSortData";
 
-/// Portable mode (e.g. a USB stick): `<program folder>/ChronoSortData` when
-/// `portable.txt` sits next to the program.
-pub fn portable_root() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    dir.join(PORTABLE_MARKER).is_file().then(|| dir.join(PORTABLE_DIR))
+/// ChronoSort's data folder: always `<program folder>/ChronoSortData`. It may not exist yet.
+pub fn data_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join(DATA_DIR))
 }
 
-/// ChronoSort's data folder: the portable folder if there is one, else the
-/// same folder the desktop app uses (Tauri `app_data_dir` for `org.chronosort.app`).
-pub fn app_data_dir() -> Option<PathBuf> {
-    if let Some(p) = portable_root() {
-        return Some(p);
-    }
-    installed_data_dir()
-}
-
-fn installed_data_dir() -> Option<PathBuf> {
-    const ID: &str = "org.chronosort.app";
-    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if cfg!(windows) {
-        env("APPDATA").map(|d| d.join(ID))
-    } else if cfg!(target_os = "macos") {
-        env("HOME").map(|h| h.join("Library/Application Support").join(ID))
-    } else {
-        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share"))).map(|d| d.join(ID))
-    }
-}
-
-/// Where a downloaded pack's files live: `<app data>/models/<pack id>/`.
+/// Where a downloaded pack's files live: `<data folder>/models/<pack id>/`.
 pub fn pack_dir(pack_id: &str) -> Option<PathBuf> {
-    app_data_dir().map(|d| d.join("models").join(pack_id))
+    data_dir().map(|d| d.join("models").join(pack_id))
 }
 
 // ------------------------------------------------------------------ tiers
@@ -435,6 +409,14 @@ fn check_kind(expected_name: &str, path: &Path) -> Result<(), LinkError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Never the PC's own folders (AppData), whether or not the folder beside the program exists.
+    #[test]
+    fn data_stays_beside_the_program() {
+        let home = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        assert_eq!(data_dir().unwrap(), home.join("ChronoSortData"));
+        assert_eq!(pack_dir("faces-opencv").unwrap(), home.join("ChronoSortData/models/faces-opencv"));
+    }
 
     #[test]
     fn own_model_paths_are_relative_so_the_folder_can_move() {

@@ -141,6 +141,16 @@ impl Marks {
         Ok(())
     }
 
+    /// Tags follow files that were just moved or renamed; `true` when the list changed.
+    pub fn follow_moves(&mut self) -> bool {
+        // A list that cannot be written now is tried again at the next move or at the end.
+        if !cs_app::tagmove::settle(&self.data).unwrap_or(false) {
+            return false;
+        }
+        self.tagged = cs_app::rating::tagged_set(&self.data).unwrap_or_default();
+        true
+    }
+
     /// Does this entry pass the filter? Folders always do.
     pub fn pass(&self, f: StarFilter, p: &Path, folder: bool) -> bool {
         if folder {

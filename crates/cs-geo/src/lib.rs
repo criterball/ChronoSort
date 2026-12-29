@@ -1,6 +1,6 @@
 //! `cs-geo`: add a place to photos, entirely offline.
 //!
-//! * Places come from ExifTool's built-in GeoNames city list (no internet).
+//! * Places come from a built-in list of towns (GeoNames, `scripts/make-towns.py`); no internet.
 //! * A city writes GPS coordinates plus the place names; "country only" writes
 //!   just the country name, never made-up coordinates.
 //! * Every photo is backed up (verified copy) before it is changed, into
@@ -9,8 +9,11 @@
 //!   the user asks to replace it.
 
 pub mod exiftool;
+pub mod near;
 pub mod places;
+pub mod writer;
 
+pub use near::Names;
 pub use places::{Country, Place, Places, Region, fold, parse_listgeo};
 
 use serde::{Deserialize, Serialize};
@@ -33,6 +36,10 @@ pub enum Target {
         name: String,
         code: String,
     },
+    /// Only names, for a photo that already has a map position (which stays as it is).
+    Names {
+        names: Names,
+    },
 }
 
 impl Target {
@@ -41,12 +48,23 @@ impl Target {
             Target::City { place } => place.label(),
             Target::Region { name, country, .. } => format!("{name}, {country}"),
             Target::Country { name, .. } => name.clone(),
+            Target::Names { names } => names.label(),
         }
     }
 }
 
-/// ExifTool arguments for one file (one per line; no shell involved).
-pub fn write_args(target: &Target, file: &Path, video: bool) -> Vec<String> {
+/// The towns of the world, as text for [`parse_listgeo`].
+pub fn town_list() -> std::io::Result<String> {
+    let mut s = String::new();
+    std::io::Read::read_to_string(
+        &mut flate2::read::ZlibDecoder::new(&include_bytes!("../data/towns.bin")[..]),
+        &mut s,
+    )?;
+    Ok(s)
+}
+
+/// What to change in one file, as [`writer::Writer`] takes it.
+pub fn write_args(target: &Target, video: bool) -> Vec<String> {
     let mut a: Vec<String> = ["-charset", "filename=utf8", "-overwrite_original", "-P"].map(String::from).to_vec();
     match target {
         Target::City { place: p } => {
@@ -81,8 +99,19 @@ pub fn write_args(target: &Target, file: &Path, video: bool) -> Vec<String> {
             a.push(format!("-XMP-photoshop:Country={name}"));
             a.push(format!("-XMP-iptcCore:CountryCode={code}"));
         }
+        Target::Names { names: n } => {
+            for (tag, v) in [
+                ("XMP-photoshop:City", &n.city),
+                ("XMP-photoshop:State", &n.region),
+                ("XMP-photoshop:Country", &n.country),
+                ("XMP-iptcCore:CountryCode", &n.code),
+            ] {
+                if !v.is_empty() {
+                    a.push(format!("-{tag}={v}"));
+                }
+            }
+        }
     }
-    a.push(file.display().to_string());
     a
 }
 
@@ -168,7 +197,7 @@ pub struct Job {
 /// Add `target` to the files. Backs each file up first; a file whose write
 /// fails is put back from its backup at once. `progress(done, total)`.
 pub fn apply(
-    exiftool: &Path,
+    exiftool: Option<PathBuf>,
     folder: &Path,
     jobs: &[Job],
     target: &Target,
@@ -176,13 +205,27 @@ pub fn apply(
     progress: &dyn Fn(usize, usize),
     cancel: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<Report> {
+    let each: Vec<(&Job, &Target)> = jobs.iter().map(|j| (j, target)).collect();
+    apply_each(exiftool, folder, &each, &target.label(), run, progress, cancel)
+}
+
+/// The same with a place of its own for every file. `label` names the run in the list of runs to undo.
+pub fn apply_each(
+    exiftool: Option<PathBuf>,
+    folder: &Path,
+    jobs: &[(&Job, &Target)],
+    label: &str,
+    run: &str,
+    progress: &dyn Fn(usize, usize),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<Report> {
     let dir = backups_root(folder).join(run);
     std::fs::create_dir_all(dir.join("files"))?;
-    let mut m = Manifest { run: run.into(), place: target.label(), ..Default::default() };
+    let mut m = Manifest { run: run.into(), place: label.into(), ..Default::default() };
     save_manifest(folder, &m)?;
-    let mut et = exiftool::ExifTool::start(exiftool)?;
+    let mut w = writer::Writer::new(exiftool);
     let mut rep = Report { run: run.into(), ..Default::default() };
-    for (i, j) in jobs.iter().enumerate() {
+    for (i, (j, target)) in jobs.iter().enumerate() {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             break;
         }
@@ -196,16 +239,16 @@ pub fn apply(
                 continue;
             }
         };
-        let out = et.run(&write_args(target, &file, j.video));
-        let ok = matches!(&out, Ok(lines) if lines.iter().any(|l| l.contains("1 image files updated")));
-        if !ok {
-            // Put the original back if ExifTool left anything changed.
+        let out = w.write(&file, &write_args(target, j.video));
+        if !matches!(out, Ok(writer::Outcome::Changed | writer::Outcome::Same)) {
+            // Put the original back if anything was changed.
             if cs_core::hash_file(&file).ok().as_deref() != Some(before.as_str()) {
                 let _ = std::fs::copy(&saved, &file);
             }
             let _ = std::fs::remove_file(&saved);
             let why = match out {
-                Ok(lines) => lines.into_iter().find(|l| l.contains("Error")).unwrap_or_else(|| "not changed".into()),
+                Ok(writer::Outcome::Failed(why)) => why,
+                Ok(_) => String::new(),
                 Err(e) => e.to_string(),
             };
             rep.failed.push((j.rel.clone(), why));
@@ -301,27 +344,26 @@ mod tests {
 
     #[test]
     fn arguments() {
-        let a = write_args(&Target::City { place: paris() }, Path::new("D:/x/a.jpg"), false);
+        let a = write_args(&Target::City { place: paris() }, false);
         assert!(
             a.contains(&"-EXIF:GPSLatitude=48.853400".to_string())
                 && a.contains(&"-EXIF:GPSLongitudeRef=E".to_string())
         );
-        assert_eq!(a.last().unwrap(), "D:/x/a.jpg");
         let mut south = paris();
         (south.lat, south.lon) = (-34.9286, -58.5);
-        let a = write_args(&Target::City { place: south }, Path::new("a.jpg"), false);
+        let a = write_args(&Target::City { place: south }, false);
         assert!(
             a.contains(&"-EXIF:GPSLatitudeRef=S".to_string()) && a.contains(&"-EXIF:GPSLongitudeRef=W".to_string())
         );
         assert!(a.contains(&"-EXIF:GPSLatitude=34.928600".to_string()), "magnitude + reference");
-        let v = write_args(&Target::City { place: paris() }, Path::new("a.mov"), true);
+        let v = write_args(&Target::City { place: paris() }, true);
         assert!(v.iter().any(|x| x.starts_with("-Keys:GPSCoordinates=48.853400, 2.348800")));
-        let c = write_args(&Target::Country { name: "France".into(), code: "FR".into() }, Path::new("a.jpg"), false);
+        let c = write_args(&Target::Country { name: "France".into(), code: "FR".into() }, false);
         assert!(!c.iter().any(|x| x.contains("GPS") && !x.ends_with('=')), "country only: no made-up coordinates");
         assert!(c.contains(&"-GPS:all=".to_string()) && c.contains(&"-XMP-photoshop:State=".to_string()));
         let r = Target::Region { name: "Tuscany".into(), country: "Italy".into(), code: "IT".into() };
         assert_eq!(r.label(), "Tuscany, Italy");
-        let a = write_args(&r, Path::new("a.mov"), true);
+        let a = write_args(&r, true);
         assert!(
             a.contains(&"-XMP-photoshop:State=Tuscany".to_string()) && a.contains(&"-XMP-photoshop:City=".to_string())
         );

@@ -16,6 +16,8 @@ use serde::Serialize;
 use std::path::Path;
 use tract_onnx::prelude::*;
 
+pub mod group;
+
 /// Cosine similarity at or above which two faces are the same person
 /// (OpenCV's published SFace threshold).
 pub const SAME_PERSON: f32 = 0.363;
@@ -59,6 +61,8 @@ impl From<TractError> for Error {
 pub struct FaceModels {
     det: Plan,
     rec: Plan,
+    /// The recogniser is a 512-number ArcFace-style model (AuraFace), which wants pixels as -1..1 instead of 0..255.
+    wide: bool,
 }
 
 impl FaceModels {
@@ -73,7 +77,13 @@ impl FaceModels {
             .with_input_fact(0, f32::fact([1, 3, 112, 112]).into())?
             .into_optimized()?
             .into_runnable()?;
-        let m = FaceModels { det, rec };
+        let blank = tract_ndarray::Array4::<f32>::zeros((1, 3, 112, 112));
+        let wide = match f32s(&rec.run(tvec!(Tensor::from(blank).into()))?[0])?.len() {
+            128 => false,
+            512 => true,
+            n => return Err(Error(format!("this is not a face recogniser ChronoSort knows ({n} numbers per face)"))),
+        };
+        let m = FaceModels { det, rec, wide };
         if m.det.model().outputs.len() != 12 {
             return Err(Error("this is not the YuNet 2023mar face detector".into()));
         }
@@ -136,14 +146,19 @@ impl FaceModels {
         Ok(nms(faces, NMS_IOU))
     }
 
-    /// Unit-length 128-d fingerprint of one detected face.
+    /// Unit-length fingerprint of one detected face (128 numbers, or 512 from a wide model).
     pub fn embed(&self, img: &RgbImage, face: &Face) -> Result<Vec<f32>, Error> {
-        let aligned = align(img, &face.landmarks);
+        self.fingerprint(&align(img, &face.landmarks))
+    }
+
+    /// Fingerprint of a face already cut out by [`align`].
+    pub fn fingerprint(&self, aligned: &RgbImage) -> Result<Vec<f32>, Error> {
         let mut input = tract_ndarray::Array4::<f32>::zeros((1, 3, 112, 112));
         for (x, y, p) in aligned.enumerate_pixels() {
             // SFace: RGB (OpenCV swaps BGR->RGB in blobFromImage), 0..255.
             for ch in 0..3 {
-                input[[0, ch, y as usize, x as usize]] = p[ch] as f32;
+                let v = p[ch] as f32;
+                input[[0, ch, y as usize, x as usize]] = if self.wide { (v - 127.5) / 127.5 } else { v };
             }
         }
         let out = self.rec.run(tvec!(Tensor::from(input).into()))?;
@@ -162,10 +177,6 @@ fn f32s(t: &TValue) -> Result<Vec<f32>, Error> {
 pub fn similarity(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
-
-/// Default similarity for putting two faces in the same group: a bit stricter
-/// than [`SAME_PERSON`], because one wrong merge mixes two people.
-pub const CLUSTER: f32 = 0.42;
 
 fn normalised_mean(vs: &[&[f32]]) -> Vec<f32> {
     let mut m = vec![0f32; vs.first().map_or(0, |v| v.len())];
@@ -195,49 +206,6 @@ pub fn face_crop(img: &RgbImage, face: &Face, side: u32) -> RgbImage {
     let top = (cy - size / 2.0).clamp(0.0, ih - size);
     let sub = image::imageops::crop_imm(img, left as u32, top as u32, size as u32, size as u32).to_image();
     image::imageops::resize(&sub, side, side, image::imageops::FilterType::Triangle)
-}
-
-/// Group fingerprints into people. Returns groups of indices, largest first.
-///
-/// Pass 1: each face joins the group whose average it is most similar to (if
-/// ≥ `threshold`), else starts a new group. Pass 2: groups whose averages are
-/// ≥ `threshold` apart are merged. Deterministic for a given input order.
-pub fn cluster(embs: &[Vec<f32>], threshold: f32) -> Vec<Vec<usize>> {
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut centres: Vec<Vec<f32>> = Vec::new();
-    let centre = |g: &[usize]| normalised_mean(&g.iter().map(|&i| embs[i].as_slice()).collect::<Vec<_>>());
-    for (i, e) in embs.iter().enumerate() {
-        let best = centres.iter().enumerate().map(|(k, c)| (k, similarity(e, c))).max_by(|a, b| a.1.total_cmp(&b.1));
-        match best {
-            Some((k, s)) if s >= threshold => {
-                groups[k].push(i);
-                centres[k] = centre(&groups[k]);
-            }
-            _ => {
-                groups.push(vec![i]);
-                centres.push(e.clone());
-            }
-        }
-    }
-    loop {
-        let mut best: Option<(usize, usize, f32)> = None;
-        for a in 0..centres.len() {
-            for b in a + 1..centres.len() {
-                let s = similarity(&centres[a], &centres[b]);
-                if s >= threshold && best.is_none_or(|x| s > x.2) {
-                    best = Some((a, b, s));
-                }
-            }
-        }
-        let Some((a, b, _)) = best else { break };
-        let moved = groups.remove(b);
-        centres.remove(b);
-        groups[a].extend(moved);
-        groups[a].sort_unstable();
-        centres[a] = centre(&groups[a]);
-    }
-    groups.sort_by(|x, y| y.len().cmp(&x.len()).then(x[0].cmp(&y[0])));
-    groups
 }
 
 /// Best matching known person for a fingerprint: (person index, similarity),
@@ -373,15 +341,10 @@ mod tests {
     }
 
     #[test]
-    fn clusters_two_people_and_identifies() {
+    fn identifies_the_nearest_person() {
         // Two "people" around different directions, with small variations.
         let a = |d: f32| unit(&[1.0, d, 0.0, 0.0]);
         let b = |d: f32| unit(&[0.0, 0.0, 1.0, d]);
-        let embs = vec![a(0.1), b(0.0), a(-0.2), b(0.3), a(0.0), unit(&[0.6, 0.0, 0.6, 0.0])];
-        let g = cluster(&embs, 0.8);
-        assert_eq!(g[0], vec![0, 2, 4]);
-        assert_eq!(g[1], vec![1, 3]);
-        assert_eq!(g.len(), 3); // the in-between face stays alone at this strictness
         let people = vec![vec![a(0.0)], vec![b(0.0)]];
         assert_eq!(identify(&a(0.15), &people).map(|x| x.0), Some(0));
         assert_eq!(identify(&b(-0.1), &people).map(|x| x.0), Some(1));

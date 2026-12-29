@@ -1,6 +1,116 @@
 # STATUS (resume point)
 
-Updated: 2026-11-25
+Updated: 2026-12-29
+
+## 2026-12-29: the command line keeps to its own folder; everything since 12 December committed
+- `chronosort-cli faces` fell back to `%APPDATA%\org.chronosort.app`. Now only `ChronoSortData` beside the program (`cs_ai::data_dir`, `pack_dir`) or `--models`; without models it says how to get or move them. `portable.txt` has no meaning any more.
+- cs-ai + cli tests and clippy pass; release program tried with nothing beside it, with models beside it and with `--models`. In dist (only chronosort-cli.exe; old one + sources in `backups/cli-roaming-2026-12-29`). **The whole `check.sh` was started but not finished before the commit and release v0.2.0: run it next.**
+- The old data (5.9 GB) was moved from Roaming into `dist/ChronoSortData` 2026-12-29 (user asked; every file compared, old folder removed). **`dist/ChronoSortData` now holds the only copy of the AI models** (5.8 GB). They can be downloaded again in the app (Settings -> AI models), but that takes long: do not delete or replace the whole dist folder, only swap the programs in it. Left: `%LOCALAPPDATA%\org.chronosort.app` (old thumbnails + browser profile).
+- The compiler copy on C: that `temp/native/fast.sh` used was deleted in a Temp clean-up; the scripts fall back to the normal one. Make a new copy for fast test builds.
+
+## RESUME HERE (2026-12-25 evening): goals 7-10 and 15-18 done and tested, committed 2026-12-29
+User asked: 7-10, 15 (ONLY screen capture), 16-18, then "continue with 1 to 5" (click through, all checks, texts, release into dist, Move mode with the real Recycle Bin).
+- 7 themes/letters, 8 old Tauri app removed (copy in `<workspace>/backups/ChronoSort_tauri_app_2026-12-25`), 9 info rows, 10 tags after a crash (`tagmove.rs`).
+- 15 `capturescr.rs` (Ctrl+5): whole screen, window, area. A driven test (CHRONOSORT_DRIVE) takes only our own window; with CHRONOSORT_REAL_SCREEN=1 it really steps aside (tested: full screen, front window, comes back).
+- 16 `cs-thumb/colour.rs`, `cs-platform/screens.rs`, `otherscr.rs` (F12). Tried with one screen only: a real second screen and a measured screen profile are untested.
+- 17 own writing for TIFF/RAW/HEIC/MP4/MOV (`cs-tags`): same as ExifTool on 11 RAW/TIFF, 2 HEIC, 10 videos (only XPKeywords differs).
+- 18 streets: Monaco downloaded in the app, map, names along bends, "Street" row: all fine.
+- **Move mode fault found and fixed:** Move never asked whether the drive has a working Recycle Bin. On this PC it is switched off for C: and D:, so Windows deleted the originals (test copies) for good. Now `cs_exec::os_trash` refuses (the file stays), `move_problem` stops the app and the CLI before the start, also when the bin is too small. Undo brought 34 of 34 files back.
+- **Second Recycle Bin fault found and fixed (test on a spare drive, bin on, user said OK):** Windows also deletes for good, and reports success, when a path is over 259 characters. Move, extra copies and the browser's Delete were all affected. Now `cs-platform/recycle_win.rs` does the bin step itself: Windows says before each item whether it will really be recycled, and if not we refuse and the file stays (also refuses folders with a long path inside). Tested on K:: 16 of 16 originals in the bin with the same content, the 326-character one stays with a warning, Undo 34 of 34. The `trash` crate is now only used for restoring, and on Linux/macOS. By-hand test: `guard_by_hand` (BIN_TEST=...).
+- serde + pin-project-lite updated (old ones were withdrawn). owned_ttf_parser stays at 0.25.1: 0.25.3 does not build with ab_glyph 0.2.32.
+Test builds: `temp/native/*_ssd.sh` use a toolchain copy on C: (rustc starts slowly from D:); if the scratchpad copy is gone, make a new one. Releases: `scripts/build-release.sh` with the normal toolchain.
+Checks: fmt, clippy, all 29 test programs, Linux/macOS check, audit.
+
+## PAUSED 2026-12-25 (user: "time for a break"): goals 12-14, own metadata writer, tight folder tree (not committed, dist still has the 24 Dec version)
+User asked: "do 12, 13, 14"; build our own ExifTool replacement in Rust, "test it well with every possibility and make sure it is fast and lean" (stages 1 + 2 agreed: JPEG/PNG/WebP writing + own town list; ExifTool stays for videos, HEIC, TIFF, RAW, "All tags"); folder tree in the browser as tight as possible, font 2 points smaller.
+
+**Written:**
+- 12: `cs-map` (offline map), names from positions (`cs-geo/near.rs`, `cs-app/places.rs`), `mapview.rs`. 13: `cs-app/tagmove.rs`. 14: `cs-app/facetags.rs`, button in People, "Remove the names of people".
+- `crates/cs-tags`: own reader/writer (EXIF, XMP, IPTC, comment); `cs-geo/writer.rs` uses it first and starts ExifTool only when needed; `cs-geo/data/towns.bin` (`scripts/make-towns.py`).
+- Tree: text 14 instead of 16, panel fits the lines in view (`tree_want`, `TREE_REST` in `browser.rs`), at most a third of the window.
+
+**Checked:** cs-tags 14 tests + `tests/damage.rs` (8 million damaged photos, no crash, no changed picture); comparison with ExifTool on 69 photos x 15 changes: nothing changed that was not asked (`temp/native/compare.py`, `own.sh`); cs-geo 6, cs-app 63 tests passed BEFORE the last cs-tags changes (undeclared XMP names refused, style fixes). Clicked through in the debug app: fill in names + undo, map drag/zoom/click, write names in People + undo; undo was byte-exact, frames sit right also on a turned photo.
+
+**Resumed 2026-12-25 afternoon:**
+- Looked at / clicked through in the debug app, all good: tight tree; stars + undo; tag follows a rename and its undo; "Near" (Adelaide; "no town nearby" in the ocean); "Remove the names of people" (title stays) and "Remove all photo information" (only the turn stays), both with undo. All 8 test photos byte-identical afterwards.
+- fmt, clippy, audit (only "unmaintained" notices) pass. cs-tags added to `scripts/check.sh`.
+- Timing program: `crates/cs-app/examples/time_write.rs`. D: is a slow spinning drive: put side builds on C: (CARGO_TARGET_DIR), not next to each other on D:.
+- Seen, not changed: the info panel shows empty rows, so GPS / Near need scrolling.
+
+**Still to do:** see the results below this line; if there are none: write timing, workspace tests (`temp/native/partest.sh all --workspace`), Linux/macOS check, release build -> dist (old programs to `backups/`, tiny-skia licence to `dist/licenses`, path check).
+Known limits: tags of a sort that crashes midway do not follow; the map has no streets; some programs may show frames wrongly on turned photos.
+
+## RESUME HERE (2026-12-24 evening): sort in place + new look + People "sort the rest again" all tested (NOT committed)
+- In place only groups with a photo or video are sorted (Skipped::NotMedia, Analysis::set_in_place); documents stay, are not asked
+  about, and are never named after a folder (copying too). Fixed the test's fake photos.
+- Clicked through on temp/cs_place (36 photos + 2 documents): sort by folder names, Undo, undo after a restart: every path and
+  checksum the same as before. People on temp/kids_test: tick, name, sort the rest again: works.
+- Also fixed: "Running for" started over after visiting another screen (work::keep), "Continue where you left off" after a finished
+  sort, year list and preview width in Final check, wording for in place, naming examples show names that change first.
+- 287 tests, clippy, fmt, audit, Linux/macOS checks pass; affected tests again after the last fixes.
+- Release build: scripts/build-release.sh, log temp/native/release2.log. Then dist: old exes + WebView2Loader.dll to backups/, new
+  ChronoSortNative.exe as ChronoSort.exe, cli, README from temp/native/README.dist.txt. See the line below when done.
+- DONE 20:49: release build OK, dist swapped (old programs in backups/dist-2026-11-28), an identical copy starts and closes cleanly.
+  Not repeated after the last wording change in sortflow.rs: fmt, clippy, native tests.
+- Open for the user: try it; the 5.9 GB move into dist/ChronoSortData; commit/push only when asked.
+
+## Before that (2026-12-24, user on a break): new look, sort in place, names from folders (NOT committed)
+- DONE: public v0.1.0 zip replaced by a clean rebuild without local paths (sha256 e304ba2a...; downloaded again and compared).
+  The old zip is in backups/ (ignored through .git/info/exclude).
+- New look (work.rs, home.rs, shell.rs ...): compiled; tools page seen and good; hover and the long-task panels NOT looked at yet.
+- Sort in place (cs-plan Place, cs-exec execute_in_place / undoable_in_place, cs-app run_in_place / years_from_folders,
+  sortflow.rs) and naming "folder" / "folder-all" (naming.rs FolderNames): written with tests. Test results: see
+  temp/native/t1.txt; run them AGAIN, sources changed while that run was compiling (later undo, drive letter).
+- Results 13:33: app builds (0 errors). Tests: 94 pass, 1 fails: cs-app sort_in_place_and_undo stops at its first check (25 vs 26):
+  the test forgot letter.docx, which has no dated folder. So the full in-place + undo test has NOT run to its end yet.
+  Fix the test: expect review.len() - 1 and unresolved == 1; write real JPEG first bytes (ff d8 ff), the files count as Unknown now.
+  Also check/fix in the planner: a file that is no photo or video (Unknown, e.g. a document) in a DATED folder would be sorted and
+  named after the folder too. In place, such files must stay where they are, under their own name.
+- Next: 1) cargo test -p cs-plan -p cs-exec -p cs-meta -p cs-app -p cs-db  2) click through sort in place with the driver on
+  temp/cs_place (made by temp/native/mkplace.py)  3) pictures of long tasks  4) scripts/check.sh, all tests, also the People
+  "Sort the rest again" work below  5) scripts/build-release.sh, old dist files to backups/, new ones to dist on D:.
+- User's rule: NOTHING on USB drives (they are being cleared). No commit or push of ChronoSort until asked.
+- Dev builds: `. temp/native/dev.sh`, in the background without a time limit. Sources from before: temp/native/before_look, before_place.
+
+## Earlier (2026-12-23, user on a break): ticks + "Sort the rest again" in People
+- User's wish: tick the faces they can identify, name them, then sort again without the named ones.
+- Patches just applied (temp/native/patch_rest.py, patch_rest_ui.py; files from before in temp/native/before_rest/):
+  tick on every face, bar at the bottom (name / one group / untick), "Sort the rest again", "Already named" section,
+  "Different people" remembered for the next round, nobody named in a photo is suggested for another face in it.
+- NOT compiled or tested yet when this was written. Next: cargo check, tests + clippy, release build, click-test with
+  temp/kids_test in temp/native/people_app, then new exe + cli to <test drive>\ChronoSort_Test\ChronoSort (keep its ChronoSortData).
+- The version before this passed 275 tests + clippy. G: still has the first build; dist untouched; nothing committed.
+- "Can the AI learn from names?" Yes, by examples (examples/learn.rs, FG-NET 2-12, most alike pairs): wrong child 1.7 % with
+  2 named faces each, 0.7 % with 3, 0.1 % with 5. A trained "what differs" step was no better: not built.
+
+## 2026-12-23: children were mixed up in People (fixed; NOT committed)
+User's G: test: two children grouped as one. The cause was the grouping, not mainly the model:
+- The old cluster() compared with a group's AVERAGE FACE. The average of many children is a typical child, so one group
+  swallowed all. New cs-faces/group.rs uses the mean likeness to the group's members (JOIN 0.5, ASK 0.42).
+- FG-NET (1002 photos, 82 people), pairs in groups that are wrong: children 2-12 98 % -> 7 %, adults 69 % -> 0 %.
+  In the real app, 12 children / 90 photos: old = 11 children in one group, new = 0 mixed, all 5 questions right.
+- Two faces in one photo are never one person; faces clearly of different named people stay apart.
+- "Same person?" card for close calls. Suggestions: "Ben or Tom?" when two are close; nobody born after the photo's year.
+- cs-db add_samples: a face belongs to one person (naming a mixed group, then splitting, left faces with the first).
+- **AuraFace (Apache-2.0, 261 MB) tested, NOT used:** at 1 % mixed up it misses 26 % of children's pairs, SFace 21 %.
+  Both together 19 %, not worth 7x the download. Mirror image: no gain. FaceModels can still load it (512 numbers).
+  Tool: cs-faces/examples/compare.rs. Test sets are in temp/ (research photos: never put them in the repo).
+- **Ages 2-5 are the hardest** (user's point, measured): 2.6 % of different pairs over 0.5, against 0.4 % at 6-12. Tick box
+  "There are young children (under 6)": JOIN_YOUNG 0.6, ASK_YOUNG 0.5; wrong pairs 40 % -> 7 %, same-child pairs kept
+  together 86 % -> 69 %. CLI: `faces --young`.
+- Faces of one named person are NOT forced into one group: a name given to a mixed group would mix them again.
+- Limit: brothers and sisters are not in the test set as such; the user's own photos decide.
+
+## 2026-12-23: 0.2.0, portable through and through (NOT committed, NOT in dist yet; user is testing on G:)
+- cs-app/roam.rs: remembered paths follow a stick to its new drive letter (settings, tags, linked models, reviews; `drive.txt`).
+- ai::bring_runtime: Microsoft C++ runtime files beside llama-server.exe (after download, move, USB copy).
+- FAT32: clear message before a download or the move; USB copy leaves out files over 4 GB and says so.
+- USB copy no longer takes the WebView2 app; README rewritten; new dist README = temp/native/README.dist.txt.
+- Checked: 270 tests, clippy, Linux/macOS check, audit; run as X: then Y: (subst); AI engine answered from G:.
+- Not checked: the FAT32 message by clicking, another PC, a real change of drive letter.
+- <test drive>\ChronoSort_Test has the build from before the FAT32 message. Old AppData holds no named people, only AI files.
+- NEXT after the user's OK: old dist files (ChronoSort.exe, WebView2Loader.dll) to backups/, ChronoSortNative.exe -> dist/ChronoSort.exe,
+  then the 5.9 GB move into dist/ChronoSortData (delete the AppData originals only when the user says so).
 
 ## Decided
 - Name: ChronoSort. License: GPL-3.0-or-later.

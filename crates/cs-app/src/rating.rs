@@ -28,7 +28,7 @@ pub struct RatingReport {
     pub failed: Vec<(String, String)>,
 }
 
-/// ExifTool arguments for `stars` (0 removes the rating). Windows keeps a
+/// The changes for `stars` (0 removes the rating). Windows keeps a
 /// percentage too: 1 = 1, 2 = 25, 3 = 50, 4 = 75, 5 = 99.
 pub fn rating_args(stars: u8) -> Res<Vec<String>> {
     if stars > 5 {
@@ -56,7 +56,7 @@ pub fn rate_files(files: &[PathBuf], stars: u8, emit: impl Fn(Progress)) -> Res<
     if files.is_empty() {
         return Err("Select one or more photos first.".into());
     }
-    let mut et = cs_geo::exiftool::ExifTool::start(&crate::exiftool::path()?).map_err(err)?;
+    let mut w = crate::exiftool::writer();
     let run = format!("{}", crate::now_unix());
     let mut rep = RatingReport::default();
     let mut undo = Vec::new();
@@ -70,7 +70,7 @@ pub fn rate_files(files: &[PathBuf], stars: u8, emit: impl Fn(Progress)) -> Res<
             bytes_total: 0,
             current: name.clone(),
         });
-        match rate_one(&mut et, file, &args, stars, &run) {
+        match rate_one(&mut w, file, &args, stars, &run) {
             Ok(Some(u)) => {
                 rep.done += 1;
                 undo.push(u);
@@ -93,7 +93,7 @@ pub fn rate_files(files: &[PathBuf], stars: u8, emit: impl Fn(Progress)) -> Res<
 
 /// One file: `None` when it already has these stars.
 fn rate_one(
-    et: &mut cs_geo::exiftool::ExifTool,
+    w: &mut cs_geo::writer::Writer,
     file: &Path,
     args: &[String],
     stars: u8,
@@ -108,38 +108,16 @@ fn rate_one(
     if cs_meta::rating::rating(file, fmt).unwrap_or(0) == stars {
         return Ok(None);
     }
-    let dir = file.parent().ok_or("no folder")?;
-    let name = file.file_name().ok_or("no name")?.to_string_lossy().into_owned();
-    let bdir = dir.join(".chronosort").join("info-backups").join(run);
-    let saved = fileops::free_name(&bdir, &name);
-    let before = crate::meta::backup(file, &saved)?;
-    let mut a = args.to_vec();
-    a.push(file.to_string_lossy().into_owned());
-    let out = et.run(&a).map_err(err);
-    let ok = matches!(&out, Ok(l) if l.iter().any(|x| x.contains("1 image files updated")));
-    if !ok {
-        if cs_core::hash_file(file).ok().as_deref() != Some(before.as_str()) {
-            let _ = std::fs::copy(&saved, file);
-        }
-        let _ = std::fs::remove_file(&saved);
-        return Err(match out {
-            Ok(l) => l
-                .into_iter()
-                .find(|x| x.contains("Error") || x.contains("Warning"))
-                .unwrap_or_else(|| "nothing was written".into()),
-            Err(e) => e,
-        });
-    }
-    let after = cs_core::hash_file(file).map_err(err)?;
-    Ok(Some((file.to_path_buf(), saved, after)))
+    crate::meta::write_backed(w, file, args, run)
 }
 
 // ---------- the "tag" mark: ChronoSort's own list ----------
 
 static TAGS: Mutex<Option<BTreeSet<String>>> = Mutex::new(None);
 
-fn key(p: &Path) -> String {
-    let s = p.to_string_lossy().into_owned();
+/// How a file is written in the list: `D:/a//b.jpg` and `d:\\a\\b.jpg` are the same file.
+pub(crate) fn key(p: &Path) -> String {
+    let s = p.components().collect::<PathBuf>().to_string_lossy().into_owned();
     if cfg!(windows) { s.to_lowercase() } else { s }
 }
 
@@ -160,20 +138,30 @@ pub fn tagged_set(data: &Path) -> Res<BTreeSet<String>> {
     Ok(g.clone().unwrap_or_default())
 }
 
-/// Tag or untag files. Returns how many are tagged in the whole list afterwards.
 pub fn is_tagged(set: &BTreeSet<String>, p: &Path) -> bool {
     set.contains(&key(p))
 }
 
 /// Tag or untag files. Returns how many are tagged in the whole list afterwards.
 pub fn set_tagged(data: &Path, files: &[PathBuf], on: bool) -> Res<usize> {
-    let mut set = tagged_set(data)?;
-    for p in files {
-        if on {
-            set.insert(key(p));
-        } else {
-            set.remove(&key(p));
+    change_tags(data, |set| {
+        for p in files {
+            if on {
+                set.insert(key(p));
+            } else {
+                set.remove(&key(p));
+            }
         }
+        true
+    })?;
+    Ok(tagged_set(data)?.len())
+}
+
+/// Change the list and write it, if `change` says there is something to write.
+pub(crate) fn change_tags(data: &Path, change: impl FnOnce(&mut BTreeSet<String>) -> bool) -> Res<bool> {
+    let mut set = tagged_set(data)?;
+    if !change(&mut set) {
+        return Ok(false);
     }
     let f = tags_file(data);
     if let Some(d) = f.parent() {
@@ -183,9 +171,8 @@ pub fn set_tagged(data: &Path, files: &[PathBuf], on: bool) -> Res<usize> {
     let tmp = f.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec(&set).map_err(err)?).map_err(err)?;
     std::fs::rename(&tmp, &f).map_err(err)?;
-    let n = set.len();
     *TAGS.lock().unwrap_or_else(|e| e.into_inner()) = Some(set);
-    Ok(n)
+    Ok(true)
 }
 
 #[cfg(test)]

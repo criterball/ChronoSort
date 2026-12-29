@@ -15,7 +15,7 @@ Rebuild after changing the icon list (`ICONS` in `build_font.py`):
     set PYTHONPATH=<workspace>\tools\pylibs        (fontTools 4.60.1)
     <workspace>\tools\python-full\python.exe build_font.py
 
-This writes both fonts and `../src/icons.rs` (one constant per icon). See every icon with
+This writes both fonts, `ChronoSortUI-Icons.ttf` (only the icons, put before a font of the PC) and `../src/icons.rs` (one constant per icon). See every icon with
 `ChronoSortNative.exe --icons`.
 
 What the build does: icons keep Tabler's Private Use Area code points; symbols Inter lacks (✓ ✕ ★ ☆ ▶ ⏸ ● ⚠ ⚙

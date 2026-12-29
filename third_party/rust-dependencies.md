@@ -46,7 +46,7 @@ Rust (windows-gnu) + w64devkit GCC 16 are used together. An empty `libgcc_eh.a` 
 ## Performance finding (our code)
 On this machine's D: drive, one file fsync takes about 40 ms and one SQLite FULL commit about 35 ms. The first executor (per-file commits, sequential) took about 175 ms/file. Now: batched journal transactions (64 files), WAL+NORMAL (crash-safe; power-cut gaps are handled by `recover`), and 4 parallel copies for files < 16 MiB, giving about 60 ms/file on this disk. The per-file fsync is deliberately kept: "verified" must mean "on disk".
 
-## 2026-11-20: Desktop app (Tauri 2.12.7, Svelte 5, Vite 8)
+## 2026-11-20: Desktop app (Tauri 2.12.7, Svelte 5, Vite 8), removed on 2026-12-25
 - `npm audit`: 0 vulnerabilities (43 packages, build-time only; nothing from npm runs on the network at runtime).
 - `cargo audit`: **0 vulnerabilities**, 3 warnings, all inside Tauri's dependency tree:
   - RUSTSEC-2024-0429 `glib` 0.18 (unsound `VariantStrIter`) and RUSTSEC-2024-0370 `proc-macro-error` (unmaintained): **Linux-only** (GTK via muda/tauri). We never use `VariantStrIter`. Recheck when the Linux port starts / when Tauri moves to gtk4.
@@ -54,3 +54,14 @@ On this machine's D: drive, one file fsync takes about 40 ms and one SQLite FULL
 - Windows/MinGW: needs `WebView2Loader.dll` (Microsoft redistributable, shipped next to the exe). The WebView2 runtime is part of Windows 10/11.
 - Security config: strict CSP (no remote origins; `img-src` only self/data/thumb), capability = `core:default` + `dialog:allow-open`, no fs/shell/http plugins. The UI cannot read files: thumbnails are served by the `thumb://` scheme only for hashes from the current analysis. Verified in the release build: `fetch("https://example.com")` from the UI fails (blocked).
 - Our own bug found: `ChronoSort.exe` (app) and `chronosort.exe` (CLI) are the same name on case-insensitive Windows, so the CLI build overwrote the app. The CLI is now `chronosort-cli.exe`.
+
+## tiny-skia 0.11.4 + tiny-skia-path (2026-12-25)
+- **License:** BSD-3-Clause (GPL-compatible). **Use:** fills and lines of the offline map (`cs-map`), only on our own
+  built-in data, never on files of the user.
+- **Checked:** no network, process or file access in `src`; `unsafe` is used for its pixel and SIMD code; covered by `cargo audit`.
+- Dependencies it adds: arrayref (BSD-2-Clause), strict-num (MIT).
+
+## moxcms 0.8.1 (2026-12-25, now used directly)
+- **License:** BSD-3-Clause or Apache-2.0 (GPL-compatible); its helper pxfm has the same. It was already here as a part of `image`.
+- **Use:** `cs-thumb/src/colour.rs`: from the colours of a photo (ICC profile) to those of the screen.
+- **Checked:** test `nonsense_changes_nothing` damages every byte of a profile in turn: no crash, and an unusable profile counts as sRGB.

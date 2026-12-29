@@ -6,7 +6,7 @@ use crate::shell::{bytes, card};
 use crate::sortflow::plural;
 use crate::{App, bold, colors, icons};
 use cs_app::migrate::{Found, Report};
-use egui::{Color32, Key, RichText, Stroke};
+use egui::{Key, RichText, Stroke};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -147,8 +147,8 @@ pub fn offer(app: &mut App, ui: &mut egui::Ui) -> bool {
     let Some(f) = app.migrate.found.clone().filter(|_| app.migrate.offer()) else { return false };
     let mut go = false;
     egui::Frame::new()
-        .fill(colors::PANEL)
-        .stroke(Stroke::new(1.5, colors::AMBER))
+        .fill(colors::panel())
+        .stroke(Stroke::new(1.5, colors::amber()))
         .corner_radius(10.0)
         .inner_margin(16.0)
         .show(ui, |ui| {
@@ -161,7 +161,7 @@ pub fn offer(app: &mut App, ui: &mut egui::Ui) -> bool {
                     bytes(f.bytes),
                     what(&f)
                 ))
-                .color(colors::MUTED),
+                .color(colors::muted()),
             );
             ui.horizontal(|ui| {
                 go = crate::shell::accent(ui, true, "Show me…");
@@ -212,7 +212,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     what(&f),
                     data.display()
                 ))
-                .color(colors::MUTED),
+                .color(colors::muted()),
             );
             let busy = m.busy();
             ui.add_enabled_ui(!busy, |ui| {
@@ -232,19 +232,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             });
             ui.label(
                 RichText::new(
-                    "The older ChronoSort.exe (the WebView2 app) will then not find these files any more; this app has \
+                    "The older ChronoSort (the WebView2 app) will then not find these files any more; this app has \
                      all of them.",
                 )
-                .color(colors::MUTED)
+                .color(colors::muted())
                 .small(),
             );
             if let Some((d, t, n)) = &m.progress {
-                let frac = if *t > 0 { *d as f32 / *t as f32 } else { 0.0 };
-                ui.add(egui::ProgressBar::new(frac).desired_height(10.0).show_percentage());
-                ui.label(
-                    RichText::new(format!("Copying and checking {n} … {} of {}", bytes(*d), bytes(*t)))
-                        .color(colors::MUTED)
-                        .small(),
+                let note = format!("Copying and checking {n}");
+                crate::work::strip(
+                    ui,
+                    "migrate",
+                    &crate::work::Job {
+                        tone: crate::work::Tone::Settings,
+                        title: "",
+                        note: &note,
+                        done: *d,
+                        total: *t,
+                        unit: "",
+                    },
                 );
             }
             ui.horizontal(|ui| {
@@ -258,7 +264,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             });
         }
         if let Some(e) = &m.error {
-            ui.label(RichText::new(e).color(colors::RED));
+            ui.label(RichText::new(e).color(colors::red_text()));
         }
         if let Some(r) = &m.report {
             let head = if r.stopped {
@@ -271,17 +277,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     if r.same > 0 { format!(", {} were already here", r.same) } else { String::new() }
                 )
             };
-            ui.label(RichText::new(head).color(if r.stopped { colors::AMBER } else { colors::GREEN }).strong());
+            ui.label(RichText::new(head).color(if r.stopped { colors::amber() } else { colors::green() }).strong());
             if r.removed_old {
-                ui.label(RichText::new("The older folder was removed from the PC.").color(colors::GREEN));
+                ui.label(RichText::new("The older folder was removed from the PC.").color(colors::green()));
             }
             if r.local_freed > 0 {
                 ui.label(
-                    RichText::new(format!("{} of older leftovers removed.", bytes(r.local_freed))).color(colors::GREEN),
+                    RichText::new(format!("{} of older leftovers removed.", bytes(r.local_freed)))
+                        .color(colors::green()),
                 );
             }
             for n in &r.notes {
-                ui.label(RichText::new(n).color(colors::MUTED).small());
+                ui.label(RichText::new(n).color(colors::muted()).small());
             }
             for (p, why) in &r.kept_old {
                 ui.label(RichText::new(format!("Left where it was: {p} — {why}")).monospace().small());
@@ -312,7 +319,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ));
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                let b = egui::Button::new(RichText::new("  Move them  ").color(Color32::WHITE)).fill(colors::ACCENT);
+                let b =
+                    egui::Button::new(RichText::new("  Move them  ").color(colors::on_accent())).fill(colors::accent());
                 yes = ui.add(b).clicked();
                 no = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
             });

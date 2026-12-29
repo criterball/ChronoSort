@@ -18,7 +18,9 @@ const KEYS: &[(&str, &str)] = &[
     ("Ctrl+2", "Find duplicates"),
     ("Ctrl+3", "People"),
     ("Ctrl+4", "Add a place"),
+    ("Ctrl+5", "Take a picture of the screen"),
     ("Ctrl+,", "Settings"),
+    ("F12", "Show the selected photo on the other screen (again: off)"),
     ("Ctrl+Q", "Exit ChronoSort"),
     ("Ctrl+Enter", "Continue to the next step (the main blue button)"),
     ("Enter (in a year box)", "Confirm that year for the photo"),
@@ -98,10 +100,10 @@ fn rich(text: &str, size: f32, color: Color32, wrap: f32) -> LayoutJob {
         } else {
             FontId::proportional(size)
         };
-        let mut f = TextFormat::simple(font, if c { colors::TAG } else { color });
+        let mut f = TextFormat::simple(font, if c { colors::tag() } else { color });
         f.italics = i;
         if c {
-            f.background = colors::CELL;
+            f.background = colors::cell();
         }
         job.append(buf, 0.0, f);
         buf.clear();
@@ -177,16 +179,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             ui.horizontal_top(|ui| {
                                 ui.add_space(10.0);
                                 ui.label(RichText::new("•").size(15.0));
-                                para(ui, rich(t, 15.0, colors::TEXT, w - 40.0));
+                                para(ui, rich(t, 15.0, colors::text(), w - 40.0));
                             });
                         } else if let Some((n, t)) = line.split_once(". ").filter(|(n, _)| n.parse::<u32>().is_ok()) {
                             ui.horizontal_top(|ui| {
                                 ui.add_space(10.0);
                                 ui.label(RichText::new(format!("{n}.")).size(15.0));
-                                para(ui, rich(t, 15.0, colors::TEXT, w - 44.0));
+                                para(ui, rich(t, 15.0, colors::text(), w - 44.0));
                             });
                         } else {
-                            para(ui, rich(line, 15.0, colors::TEXT, w));
+                            para(ui, rich(line, 15.0, colors::text(), w));
                         }
                     }
                     ui.add_space(18.0);
@@ -201,7 +203,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 fn para(ui: &mut egui::Ui, job: LayoutJob) {
     let g = ui.painter().layout_job(job);
     let (r, _) = ui.allocate_exact_size(g.size(), egui::Sense::hover());
-    ui.painter().galley(r.min, g, colors::TEXT);
+    ui.painter().galley(r.min, g, colors::text());
 }
 
 fn keys(ui: &mut egui::Ui) {
@@ -213,8 +215,8 @@ fn keys(ui: &mut egui::Ui) {
                 continue;
             }
             egui::Frame::new()
-                .fill(colors::CELL)
-                .stroke(egui::Stroke::new(1.0, colors::CELL_HOVER))
+                .fill(colors::cell())
+                .stroke(egui::Stroke::new(1.0, colors::cell_hover()))
                 .corner_radius(5.0)
                 .inner_margin(egui::Margin::symmetric(8, 2))
                 .show(ui, |ui| {

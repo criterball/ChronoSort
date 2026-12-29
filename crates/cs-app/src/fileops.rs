@@ -351,6 +351,7 @@ fn transfer(
                     for (f, b) in inv {
                         job.tick(&f, b);
                     }
+                    crate::tagmove::note(src, &dst);
                     moved.push((src.clone(), dst.clone()));
                     rep.created.push(dst.to_string_lossy().into_owned());
                     rep.done += 1;
@@ -372,6 +373,7 @@ fn transfer(
                     if let Err(e) = removed {
                         rep.warnings.push(format!("“{name}” was copied but the original could not be removed: {e}"));
                     }
+                    crate::tagmove::note(src, &dst);
                     moved.push((src.clone(), dst.clone()));
                 } else {
                     files.extend(f);
@@ -449,6 +451,7 @@ pub(crate) fn undo_op(op: Undo) -> Result<String, String> {
         }
         Undo::Rename { from, to } => {
             cs_platform::rename_no_replace(&to, &from).map_err(|e| format!("Could not rename back: {e}"))?;
+            crate::tagmove::note(&to, &from);
             Ok("The old name is back.".into())
         }
         Undo::Copied { files, dirs } => {
@@ -497,12 +500,16 @@ pub(crate) fn undo_op(op: Undo) -> Result<String, String> {
                 let Some(parent) = orig.parent() else { continue };
                 let _ = fs::create_dir_all(parent);
                 match cs_platform::rename_no_replace(&now, &orig) {
-                    Ok(()) => back += 1,
+                    Ok(()) => {
+                        crate::tagmove::note(&now, &orig);
+                        back += 1;
+                    }
                     Err(e) if is_cross_device(&e) => {
                         let (mut f, mut d, mut w) = (Vec::new(), Vec::new(), Vec::new());
                         match copy_tree(&now, &orig, &mut job, &mut f, &mut d, &mut w) {
                             Ok(()) => {
                                 let _ = remove_any(&now);
+                                crate::tagmove::note(&now, &orig);
                                 back += 1;
                             }
                             Err(e) => {
@@ -653,6 +660,7 @@ pub fn rename(from: &Path, name: &str) -> Res<PathBuf> {
             }
         })?;
     }
+    crate::tagmove::note(from, &to);
     let old = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     push(Op {
         label: format!("Rename “{old}” to “{name}”"),
@@ -714,12 +722,22 @@ pub fn delete(items: &[PathBuf], permanent: bool) -> Res<OpReport> {
         }
     } else {
         let at = crate::now_unix();
-        trash::delete_all(items).map_err(|e| format!("Could not move to the Recycle Bin: {e}"))?;
-        rep.done = items.len();
-        push(Op {
-            label: format!("Delete {} item(s) to the Recycle Bin", items.len()),
-            undo: Undo::Trashed { items: items.to_vec(), at },
-        });
+        let mut gone = Vec::new();
+        for p in items {
+            match cs_exec::os_trash(p) {
+                Ok(()) => gone.push(p.clone()),
+                Err(e) => rep
+                    .failed
+                    .push((p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), e.to_string())),
+            }
+        }
+        rep.done = gone.len();
+        if !gone.is_empty() {
+            push(Op {
+                label: format!("Delete {} item(s) to the Recycle Bin", gone.len()),
+                undo: Undo::Trashed { items: gone, at },
+            });
+        }
     }
     Ok(rep)
 }

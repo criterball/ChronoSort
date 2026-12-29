@@ -100,12 +100,13 @@ pub fn resolve(scan: &DupScan, keep: &HashMap<String, usize>, action: &Action, j
         cs_exec::DupMode::MoveTo(d) => d.clone(),
         cs_exec::DupMode::Trash => journal.to_path_buf(),
     };
-    cs_exec::resolve_duplicates(&actions, &mode, &scan.roots, &journal_dir, cs_exec::os_trash).map_err(err)
+    let go = || cs_exec::resolve_duplicates(&actions, &mode, &scan.roots, &journal_dir, cs_exec::os_trash).map_err(err);
+    crate::tagmove::guarded(&journal_dir, go, |r| &r.relocated)
 }
 
 /// Put the moved copies back (the last move into `target`).
 pub fn undo(target: &Path) -> Res<cs_exec::UndoReport> {
-    cs_exec::undo(target, None).map_err(err)
+    crate::tagmove::guarded(target, || cs_exec::undo(target, None).map_err(err), |r| &r.moved)
 }
 
 /// The list as a CSV file (opens in Excel).

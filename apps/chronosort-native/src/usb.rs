@@ -128,7 +128,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                  anything. On each PC it checks the memory and graphics card again and uses the AI only if the PC can \
                  handle it.",
             )
-            .color(colors::MUTED),
+            .color(colors::muted()),
         );
         let busy = u.busy();
         ui.add_enabled_ui(!busy, |ui| {
@@ -151,36 +151,45 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             );
         });
         if let Some((d, t, f)) = &u.progress {
-            let frac = if *t > 0 { *d as f32 / *t as f32 } else { 0.0 };
-            ui.add(egui::ProgressBar::new(frac).animate(*t == 0).desired_height(10.0));
-            let txt = if *t > 0 {
-                format!("Copying {f} … {} of {} ({:.0}%)", bytes(*d), bytes(*t), frac * 100.0)
-            } else {
-                "Getting ready …".into()
-            };
-            ui.label(RichText::new(txt).color(colors::MUTED).small());
+            let note = if *t > 0 { format!("Copying {f}") } else { "Getting ready …".into() };
+            crate::work::strip(
+                ui,
+                "usb",
+                &crate::work::Job {
+                    tone: crate::work::Tone::Browse,
+                    title: "",
+                    note: &note,
+                    done: *d,
+                    total: *t,
+                    unit: "",
+                },
+            );
         }
         if let Some(e) = &u.error {
-            ui.label(RichText::new(e).color(colors::RED));
+            ui.label(RichText::new(e).color(colors::red_text()));
         }
         if let Some(r) = &u.report {
             ui.label(
                 RichText::new(format!(
-                    "{}  Done: ChronoSort is in {}. On another PC, open that folder and double-click ChronoSortNative.exe.",
+                    "{}  Done: ChronoSort is in {}. On another PC, open that folder and double-click {}.",
                     crate::icons::CHECK,
-                    r.folder.display()
+                    r.folder.display(),
+                    std::env::current_exe()
+                        .ok()
+                        .and_then(|e| Some(e.file_name()?.to_string_lossy().into_owned()))
+                        .unwrap_or_default()
                 ))
-                .color(colors::GREEN)
+                .color(colors::green())
                 .strong(),
             );
             for n in &r.notes {
-                ui.label(RichText::new(n).color(colors::MUTED).small());
+                ui.label(RichText::new(n).color(colors::muted()).small());
             }
         }
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("USB 3 sticks are much faster; the large AI model then loads in under a minute.")
-                    .color(colors::MUTED)
+                    .color(colors::muted())
                     .small(),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

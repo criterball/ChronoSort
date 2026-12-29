@@ -161,7 +161,7 @@ impl Compare {
         let ctx = ui.ctx().clone();
         let screen = ui.max_rect();
         let ppp = ctx.pixels_per_point();
-        ui.painter().rect_filled(screen, 0.0, colors::BG);
+        ui.painter().rect_filled(screen, 0.0, colors::bg());
         let n = self.items.len();
         let mut close = false;
         let mut keep_pick: Option<usize> = None;
@@ -198,7 +198,7 @@ impl Compare {
 
         // ---------- header ----------
         let head = Rect::from_min_size(screen.min, vec2(screen.width(), 50.0));
-        ui.painter().rect_filled(head, 0.0, colors::PANEL);
+        ui.painter().rect_filled(head, 0.0, colors::panel());
         let mut hui = ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(vec2(12.0, 8.0))));
         hui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -227,7 +227,7 @@ impl Compare {
             ui.label(
                 RichText::new("Wheel = zoom at the pointer · drag = move · double-click = 100 % / fit")
                     .size(13.0)
-                    .color(colors::MUTED),
+                    .color(colors::muted()),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let b = egui::Button::new(RichText::new(format!("{}  Close", icons::CLOSE)).color(Color32::WHITE))
@@ -339,10 +339,16 @@ impl Compare {
                 }
             } else {
                 let msg = if Self::failed(app, &e) { "No preview for this file" } else { "Loading…" };
-                ui.painter().text(pane.center(), Align2::CENTER_CENTER, msg, FontId::proportional(18.0), colors::MUTED);
+                ui.painter().text(
+                    pane.center(),
+                    Align2::CENTER_CENTER,
+                    msg,
+                    FontId::proportional(18.0),
+                    colors::muted(),
+                );
             }
             if self.active == i && n > 1 {
-                ui.painter().rect_stroke(pane, 4.0, Stroke::new(2.0, colors::ACCENT), StrokeKind::Inside);
+                ui.painter().rect_stroke(pane, 4.0, Stroke::new(2.0, colors::accent()), StrokeKind::Inside);
             }
 
             // Caption: name, size, date, stars, hints, Show in Explorer.
@@ -351,16 +357,16 @@ impl Compare {
             cui.horizontal(|ui| {
                 ui.label(RichText::new(&e.name).font(bold(14.5)));
                 if let Some(s) = app.marks.stars(&e.path).filter(|&s| s > 0) {
-                    ui.label(RichText::new(crate::marks::star_text(s)).color(colors::GOLD));
+                    ui.label(RichText::new(crate::marks::star_text(s)).color(colors::gold()));
                 }
                 if app.marks.tagged(&e.path) {
-                    ui.label(RichText::new(icons::TAG_FILLED).color(colors::TAG));
+                    ui.label(RichText::new(icons::TAG_FILLED).color(colors::tag()));
                 }
                 if most_px == Some(i) {
-                    ui.label(RichText::new("most pixels").size(12.5).color(colors::GREEN));
+                    ui.label(RichText::new("most pixels").size(12.5).color(colors::green()));
                 }
                 if biggest == Some(i) {
-                    ui.label(RichText::new("biggest file").size(12.5).color(colors::GREEN));
+                    ui.label(RichText::new("biggest file").size(12.5).color(colors::green()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button(icons::EXPLORER).on_hover_text("Show in Explorer").clicked() {
@@ -370,7 +376,7 @@ impl Compare {
                         let b = egui::Button::new(
                             RichText::new(format!("{}  Keep this one", icons::CHECK)).color(Color32::WHITE),
                         )
-                        .fill(colors::GREEN.gamma_multiply(0.8));
+                        .fill(colors::green().gamma_multiply(0.8));
                         if ui.add(b).on_hover_text("Keep this version; the others become the extra copies").clicked() {
                             keep_pick = Some(i);
                         }
@@ -389,7 +395,7 @@ impl Compare {
             if let Some(p) = e.path.parent() {
                 info.push(browse::shown(p));
             }
-            cui.label(RichText::new(info.join(" · ")).size(13.0).color(colors::MUTED));
+            cui.label(RichText::new(info.join(" · ")).size(13.0).color(colors::muted()));
         }
 
         // ---------- buttons and keys that act on the panes ----------

@@ -63,7 +63,7 @@ fn picture(p: &Path, small: bool) -> Res<image::RgbImage> {
         return Ok(cs_thumb::load(p, fmt, cs_thumb::PREVIEW_SIZE).map_err(err)?.to_rgb8());
     }
     let photo = crate::open_any(p)?;
-    cs_image::preview_rgb8(&photo.image, u32::MAX)
+    crate::srgb(&photo.image, u32::MAX)
 }
 
 // ======================================================================= sizes
@@ -286,7 +286,7 @@ fn pdf_image(p: &Path) -> Res<PdfImage> {
         let (w, h) = photo.image.dimensions();
         return Ok(PdfImage { jpeg: std::fs::read(p).map_err(err)?, w, h, comps: 3 });
     }
-    let rgb = cs_image::preview_rgb8(&photo.image, PDF_MAX_SIDE)?;
+    let rgb = crate::srgb(&photo.image, PDF_MAX_SIDE)?;
     encode_pdf_jpeg(&rgb)
 }
 
